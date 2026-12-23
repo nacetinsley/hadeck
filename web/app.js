@@ -1,0 +1,434 @@
+// ---------- small helpers
+const $ = id => document.getElementById(id);
+function h(tag, attrs, ...kids) {
+  const [name, ...cls] = tag.split(".");
+  const e = document.createElement(name || "div");
+  if (cls.length) e.className = cls.join(" ");
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k in e && typeof v !== "string") e[k] = v;
+    else if (k === "value") e.value = v;
+    else if (v !== undefined && v !== null) e.setAttribute(k, v);
+  }
+  e.append(...kids.flat(3).filter(k => k !== null && k !== undefined && k !== false));
+  return e;
+}
+class Refused extends Error { constructor(m, d) { super(m); Object.assign(this, d); } }
+async function api(method, path, body) {
+  let r;
+  try { r = await fetch("/api/" + path, { method, headers: { "X-Hadeck": "1" }, body: body === undefined ? undefined : JSON.stringify(body) }); }
+  catch { throw new Refused("The controller can't be reached. Check that hadeck is running."); }
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401) { if (S) { S = null; start(); } throw new Refused("Sign in to continue", { quiet: true }); }
+  if (!r.ok) throw new Refused(j.error || "The controller replied with status " + r.status, j);
+  return j;
+}
+let toastTimer;
+function toast(t) { $("toast").textContent = t; clearTimeout(toastTimer); toastTimer = setTimeout(() => $("toast").textContent = "", 4000); }
+const plural = (n, one, many = one + "s") => n + " " + (n === 1 ? one : many);
+const list = a => a.length < 2 ? a.join("") : a.slice(0, -1).join(", ") + " and " + a.at(-1);
+const when = t => new Date(t).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+const day = t => new Date(t).toLocaleDateString(undefined, { dateStyle: "medium" });
+const errorNote = e => h("div.note.error", { role: "alert" }, h("p", 0, e.message), e.output && h("pre", 0, e.output));
+
+// Runs an action behind a button, showing any failure next to it.
+async function act(btn, slot, fn) {
+  btn.disabled = true; slot?.replaceChildren();
+  try { return await fn(); }
+  catch (e) { if (e.quiet) return; if (slot) { slot.replaceChildren(errorNote(e)); slot.scrollIntoView({ block: "nearest" }); } else toast(e.message); }
+  finally { btn.disabled = false; }
+}
+function dialog(...kids) { const d = $("dialog"); d.replaceChildren(h("div.form", 0, ...kids)); if (!d.open) d.showModal(); return d; }
+const closeDialog = () => $("dialog").close();
+function confirmThen(title, text, label, fn, danger = true) {
+  const slot = h("div");
+  dialog(h("h2", 0, title), h("p", 0, text), slot, h("div.row", 0,
+    h("button" + (danger ? ".danger" : ".primary"), { onclick: e => act(e.target, slot, async () => { await fn(); closeDialog(); await refresh(); }) }, label),
+    h("button", { onclick: closeDialog }, "Cancel")));
+}
+
+// ---------- form fields bound to a plain object
+function input(o, k, label, a = {}) {
+  const { hint, ...attrs } = a, num = attrs.type === "number";
+  return h("label.field", 0, h("span", 0, label), h("input", { ...attrs, value: String(o[k] ?? ""), oninput: e => o[k] = num ? Number(e.target.value) : e.target.value }), hint && h("small.muted", 0, hint));
+}
+const lines = s => s.split(/[\n,]+/).map(x => x.trim()).filter(Boolean);
+const area = (o, k, label, { hint, code, ...a } = {}) => h("label.field", 0, h("span", 0, label),
+  h("textarea" + (code ? ".code" : ""), { ...a, spellcheck: "false", value: Array.isArray(o[k]) ? o[k].join("\n") : o[k] || "", oninput: e => o[k] = code ? e.target.value : lines(e.target.value) }), hint && h("small.muted", 0, hint));
+const check = (o, k, label, { hint, onchange } = {}) => h("label.check", 0, h("input", { type: "checkbox", checked: !!o[k], onchange: e => { o[k] = e.target.checked; onchange?.(); } }), h("span", 0, label, hint && h("small.muted", 0, h("br"), hint)));
+const select = (o, k, label, opts, { hint, onchange } = {}) => h("label.field", 0, h("span", 0, label),
+  h("select", { onchange: e => { o[k] = typeof o[k] === "number" ? Number(e.target.value) : e.target.value; onchange?.(); } }, opts.map(([v, t]) => h("option", { value: String(v), selected: String(o[k]) === String(v) }, t))), hint && h("small.muted", 0, hint));
+
+// ---------- state
+let S = null, view = null;
+const groupName = id => S.state.groups.find(g => g.id === id)?.name || id;
+async function refresh() { S = await api("GET", "state"); drawBar(); view?.update?.(); }
+setInterval(() => { if (S && !document.hidden) refresh().catch(() => {}); }, 3000);
+
+// ---------- getting in
+async function start() {
+  const s = await api("GET", "session").catch(e => ({ error: e }));
+  if (s.error) { $("app").replaceChildren(h("main.gate", 0, errorNote(s.error), h("button", { onclick: start }, "Try again"))); return; }
+  if (s.authed) { await refresh(); shell(); return route(); }
+  const m = { password: "", code: "", again: "" }, slot = h("div");
+  const go = e => { e.preventDefault(); act(e.submitter, slot, async () => {
+    if (s.setup && m.password !== m.again) throw new Refused("The two passwords don't match");
+    await api("POST", s.setup ? "setup" : "login", m); await refresh(); shell(); route();
+  }); };
+  $("app").replaceChildren(h("main.gate", 0, h("img", { src: "icon.svg", alt: "" }),
+    h("h1", 0, s.setup ? "Set up hadeck" : "Sign in to hadeck"),
+    s.setup && h("p.muted", 0, "The setup code was printed when hadeck was installed. It's also in the controller's log and in the file setup-code in its data directory."),
+    h("form.form", { onsubmit: go },
+      s.setup && input(m, "code", "Setup code", { autocomplete: "off", required: true, autofocus: true }),
+      input(m, "password", s.setup ? "Choose a password" : "Password", { type: "password", required: true, autofocus: !s.setup, minlength: s.setup ? "10" : null, autocomplete: s.setup ? "new-password" : "current-password", hint: s.setup && "At least 10 characters" }),
+      s.setup && input(m, "again", "Repeat the password", { type: "password", required: true, autocomplete: "new-password" }),
+      slot, h("div", 0, h("button.primary", 0, s.setup ? "Set password" : "Sign in")))));
+}
+const tabs = [["websites", "Websites"], ["locations", "Locations"], ["certificates", "Certificates"], ["history", "History"], ["settings", "Settings"]];
+function shell() {
+  $("app").replaceChildren(
+    h("header", 0, h("div.bar", 0, h("a.brand", { href: "#/websites" }, h("img", { src: "icon.svg", alt: "" }), "hadeck"),
+      h("nav", { id: "nav" }, tabs.map(([k, t]) => h("a", { href: "#/" + k, "data-tab": k }, t))),
+      h("button.link", { onclick: async () => { await api("POST", "logout"); S = null; start(); } }, "Sign out"))),
+    h("main", { id: "main" }), h("div", { id: "bar" }));
+  drawBar();
+}
+
+// The bar that follows you around while something isn't live yet.
+let barKey = "";
+function drawBar() {
+  if (!$("bar")) { barKey = ""; return; }
+  const on = Object.entries(S.groups), pend = on.filter(([, g]) => g.pending).map(([id]) => groupName(id));
+  const busy = on.filter(([, g]) => g.rollout?.active), page = location.hash.startsWith("#/review");
+  const key = JSON.stringify([pend, busy.map(([id, g]) => [id, g.rollout.step]), page, S.canDiscard]);
+  if (key === barKey && $("bar").childNodes.length === (page || !(pend.length || busy.length) ? 0 : 1)) return;
+  barKey = key;
+  $("bar").replaceChildren(...(page || !(pend.length || busy.length) ? [] : [h("div.apply", 0, h("div.bar", 0,
+    busy.length ? h("p", 0, "Updating " + list(busy.map(([id]) => groupName(id))) + ". ", busy[0][1].rollout.step)
+      : h("p", 0, "You have changes for " + list(pend) + " that aren't live yet."),
+    !busy.length && S.canDiscard && h("button", { onclick: () => confirmThen("Discard your changes?", "Websites, locations and settings go back to how they were last applied. Live websites aren't affected.", "Discard changes", async () => { await api("POST", "discard"); route(); }) }, "Discard changes"),
+    h("a.button.primary", { href: "#/review" }, busy.length ? "Show progress" : "Review changes")))]));
+}
+
+// ---------- pages
+const pages = {};
+async function route() {
+  if (!S || !$("main")) return;
+  let [, page, arg] = location.hash.split("/"); if (!pages[page]) page = "websites";
+  const tab = { website: "websites", location: "locations", review: "" }[page] ?? page;
+  for (const a of $("nav").children) a.dataset.tab === tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
+  if ($("dialog").open) closeDialog();
+  view = null;
+  const main = $("main");
+  try { view = await pages[page](main, arg && decodeURIComponent(arg)); } catch (e) { if (!e.quiet) main.replaceChildren(errorNote(e)); }
+  view?.update?.(); drawBar(); scrollTo(0, 0);
+}
+addEventListener("hashchange", route);
+// Redraws only when the data behind it changed, so focus and scroll survive polling.
+function live(el, data, draw) { let last; return () => { const k = JSON.stringify(data()); if (k !== last) { last = k; el.replaceChildren(...[draw()].flat().filter(Boolean)); } }; }
+
+// ---- websites
+function siteStatus(site) {
+  if (site.status === "off") return ["idle", "Turned off", "muted"];
+  if (site.status === "maintenance") return ["idle", "Showing the maintenance page", "warn"];
+  if (site.kind === "redirect") return ["idle", "Redirect", "muted"];
+  const all = S.health[site.id] || [], use = all.filter(x => x.status !== "off");
+  if (!use.length) return ["idle", "Not live yet", "muted"];
+  const down = [...new Set(use.filter(x => x.status === "down").map(x => x.server))], n = new Set(use.map(x => x.server)).size;
+  if (use.every(x => x.status === "unknown")) return ["idle", "Status unknown", "muted"];
+  if (!down.length) return ["up", n === 1 ? "Server up" : "All " + n + " servers up", "good"];
+  return down.length === n ? ["down", n === 1 ? "Server down" : "All servers down", "bad"] : ["part", down.length + " of " + n + " servers down", "bad"];
+}
+const certFor = d => S.certs.some(c => !c.auto && c.domains.some(n => n === d || (n.startsWith("*.") && d.endsWith(n.slice(1)) && !d.slice(0, -n.length + 1).includes("."))));
+function httpsProblem(site) {
+  if (site.status === "off" || site.tls === "off") return "";
+  if (site.tls === "cert") { const miss = site.domains.filter(d => !certFor(d)); return miss.length ? "No certificate covers " + list(miss) : ""; }
+  const a = S.acme[site.id];
+  return a?.error ? "Certificate failed" : a?.busy ? "Getting a certificate" : "";
+}
+const filter = { q: "", group: "" };
+pages.websites = main => {
+  const box = h("div.panel");
+  const pick = h("select", { "aria-label": "Location", onchange: e => { filter.group = e.target.value; v.update(); } }, h("option", { value: "" }, "All locations"), S.state.groups.map(g => h("option", { value: g.id, selected: filter.group === g.id }, g.name)));
+  main.replaceChildren(h("div.head", 0, h("h1", 0, "Websites"), h("a.button.primary", { href: "#/website/new" }, "Add website")),
+    h("div.filters", 0, h("input", { type: "search", placeholder: "Search domains, names and servers", "aria-label": "Search", value: filter.q, oninput: e => { filter.q = e.target.value; v.update(); } }), S.state.groups.length > 1 && pick), box);
+  const v = { update: live(box, () => [S.state, S.health, S.acme, S.certs, filter, S.machines.length], () => {
+    if (!S.state.sites.length) return h("div.empty", 0, h("h2", 0, "No websites yet"),
+      h("p", 0, S.machines.length ? "Add a website to send a domain to one of your servers." : "First connect a machine running HAProxy, then add the websites it should serve."),
+      S.machines.length ? h("a.button.primary", { href: "#/website/new" }, "Add website") : h("a.button.primary", { href: "#/locations" }, "Connect a machine"));
+    const q = filter.q.toLowerCase();
+    const hit = S.state.sites.filter(s => (!filter.group || s.groups.includes(filter.group)) &&
+      (!q || [s.name, ...s.domains, s.redirectTo, ...s.pool.servers.map(x => x.address + ":" + x.port)].join(" ").toLowerCase().includes(q)))
+      .sort((a, b) => a.domains[0].localeCompare(b.domains[0]));
+    if (!hit.length) return h("div.empty", 0, h("p", 0, "No websites match."), h("button", { onclick: () => { filter.q = filter.group = ""; route(); } }, "Clear search"));
+    return h("ul.sites", 0, hit.map(s => {
+      const [lead, text, tone] = siteStatus(s), p = httpsProblem(s);
+      const to = s.kind === "redirect" ? s.redirectTo : s.pool.servers.map(x => x.address + ":" + x.port).join(", ");
+      return h("li", 0, h("a.site", { href: "#/website/" + s.id },
+        h("div", 0, h("div.domain", 0, s.domains[0]), h("div.small.muted", 0, [s.domains.length > 1 && "and " + plural(s.domains.length - 1, "other domain"), S.state.groups.length > 1 && list(s.groups.map(groupName))].filter(Boolean).join(", at ").replace(/^(?!and)(.+)/, S.state.groups.length > 1 ? "At $1" : "$1") || s.name)),
+        h("div.lead." + lead, { "aria-hidden": "true" }),
+        h("div.to", 0, h("div", 0, to, s.paths?.length ? " and " + plural(s.paths.length, "path rule") : ""), h("div.small", 0, h("span." + tone, 0, text), p && h("span.bad", 0, ". " + p)))));
+    }));
+  }) };
+  return v;
+};
+
+const newServer = () => ({ address: "", port: 80, tls: false, tlsVerify: false, weight: 100, backup: false, disabled: false });
+const newPool = () => ({ servers: [newServer()], balance: "roundrobin", sticky: false, healthPath: "", hostHeader: "", customLines: "" });
+function serversEditor(pool) {
+  const box = h("fieldset");
+  const draw = () => box.replaceChildren(h("legend", 0, "Servers"), ...pool.servers.map((s, i) => {
+    const port = h("input", { type: "number", min: "1", max: "65535", "aria-label": "Port", value: String(s.port), oninput: e => s.port = Number(e.target.value) });
+    const open = s.open || s.backup || s.disabled || s.weight !== 100;
+    return h("div.server", 0,
+      h("input", { placeholder: "192.168.1.20 or nas.lan", "aria-label": "Server address", spellcheck: "false", value: s.address, required: true, oninput: e => s.address = e.target.value,
+        onchange: e => { const m = e.target.value.trim().match(/^(https?:\/\/)?(\[[^\]]+\]|[^:/\s]+)(?::(\d+))?\/?$/); if (!m || !(m[1] || m[3])) return; s.address = m[2]; if (m[1]) s.tls = m[1] === "https://"; s.port = Number(m[3] || (s.tls ? 443 : 80)); draw(); } }),
+      port,
+      h("label.check", 0, h("input", { type: "checkbox", checked: s.tls, onchange: e => { s.tls = e.target.checked; draw(); } }), "HTTPS"),
+      h("div.row", 0, h("button.link", { type: "button", onclick: () => { s.open = !open; draw(); } }, open ? "Less" : "More"),
+        pool.servers.length > 1 && h("button.link.danger", { type: "button", "aria-label": "Remove server " + (s.address || i + 1), onclick: () => { pool.servers.splice(i, 1); draw(); } }, "Remove")),
+      (open || s.tls) && h("div.more", 0,
+        s.tls && check(s, "tlsVerify", "Verify its certificate"),
+        open && check(s, "backup", "Only use if the others are down"), open && check(s, "disabled", "Paused"),
+        open && pool.servers.length > 1 && h("label.row", 0, "Weight", h("input", { type: "number", min: "1", max: "256", value: String(s.weight), oninput: e => s.weight = Number(e.target.value) }))));
+  }), h("div", 0, h("button", { type: "button", onclick: () => { pool.servers.push(newServer()); draw(); box.querySelectorAll(".server > input:first-child")[pool.servers.length - 1].focus(); } }, "Add server")));
+  draw(); return box;
+}
+const poolOptions = pool => [
+  select(pool, "balance", "With several servers", [["roundrobin", "Take turns"], ["leastconn", "Send to the least busy"], ["source", "Keep each visitor address on one server"], ["first", "Fill the first server, then the next"]]),
+  check(pool, "sticky", "Keep each visitor on the same server", { hint: "Uses a cookie. Needed by apps that store sign-ins on one server." }),
+  input(pool, "healthPath", "Health check page", { placeholder: "/health", hint: "Leave empty to only check that the port answers." }),
+  input(pool, "hostHeader", "Host name to send", { hint: "Leave empty to pass on the domain the visitor used." }),
+  area(pool, "customLines", "Extra HAProxy directives", { code: true, hint: "Added to this website's backend section." })];
+
+pages.website = (main, id) => {
+  const isNew = id === "new", src = S.state.sites.find(s => s.id === id);
+  if (!isNew && !src) { main.replaceChildren(h("p", 0, "That website no longer exists."), h("a", { href: "#/websites" }, "All websites")); return; }
+  const s = isNew ? { name: "", domains: [], groups: [filter.group || S.state.groups[0].id], status: "live", kind: "proxy", tls: "acme", redirectHttps: true, hsts: false, allow: [], redirectTo: "", redirectKeep: true, redirectCode: 302, pool: newPool(), paths: [] } : structuredClone(src);
+  if (!s.pool.servers.length) s.pool.servers.push(newServer());
+  s.redirectCode ||= 302;
+  const slot = h("div"), dest = h("div.form"), secure = h("div.form"), paths = h("div.form");
+  const drawPaths = () => paths.replaceChildren(...s.paths.map((p, i) => h("div.path", 0,
+    h("div.head", 0, h("h3", 0, "Path rule"), h("button.link.danger", { type: "button", onclick: () => { s.paths.splice(i, 1); drawPaths(); } }, "Remove")),
+    input(p, "path", "Addresses starting with", { placeholder: "/api", required: true }), check(p, "strip", "Remove this part before passing the request on"),
+    serversEditor(p.pool), h("details", 0, h("summary", 0, "More options"), h("div.form", 0, poolOptions(p.pool))))),
+    h("div", 0, h("button", { type: "button", onclick: () => { s.paths.push({ path: "", strip: false, pool: newPool() }); drawPaths(); } }, "Send a path elsewhere")));
+  const drawDest = () => { dest.replaceChildren(
+    select(s, "kind", "What should it do?", [["proxy", "Send visitors to my servers"], ["redirect", "Redirect to another address"]], { onchange: drawDest }),
+    ...(s.kind === "proxy" ? [serversEditor(s.pool), paths] : [
+      input(s, "redirectTo", "Redirect to", { placeholder: "https://example.com", required: true }), check(s, "redirectKeep", "Keep the page address", { hint: "/page goes to https://example.com/page" }),
+      select(s, "redirectCode", "Type", [[302, "Temporary (302)"], [301, "Permanent (301)"], [307, "Temporary, keep method (307)"], [308, "Permanent, keep method (308)"]])])); drawPaths(); };
+  const drawTLS = () => { const a = S.acme[s.id], set = S.state.settings; secure.replaceChildren(...[
+    select(s, "tls", "HTTPS", [["acme", "Free certificate, checked over port 80"], ["acme-dns", "Free certificate, checked through Cloudflare DNS"], ["cert", "Use a certificate I added"], ["off", "No HTTPS"]], { onchange: drawTLS,
+      hint: { acme: "The domains must point here, and port 80 must be reachable from the internet.", "acme-dns": "Also covers wildcards and internal websites.", cert: "The certificate is chosen by domain from the Certificates page.", off: "Visitors connect without encryption." }[s.tls] }),
+    s.tls.startsWith("acme") && !set.acmeAgree && h("div.note", 0, h("p", 0, "Accept the certificate authority's terms in ", h("a", { href: "#/settings" }, "Settings"), " before applying, or no certificate will be issued.")),
+    s.tls === "acme-dns" && !S.cloudflare && h("div.note", 0, h("p", 0, "Add a Cloudflare API token in ", h("a", { href: "#/settings" }, "Settings"), " first.")),
+    !isNew && a?.error && s.tls.startsWith("acme") && h("div.note.error", 0, h("p", 0, "The last attempt failed: " + a.error), h("div", 0, h("button", { type: "button", onclick: e => act(e.target, slot, async () => { await api("POST", "acme/" + s.id); toast("Trying again"); }) }, "Try again now"))),
+    s.tls !== "off" && check(s, "redirectHttps", "Send HTTP visitors to HTTPS"),
+    s.tls !== "off" && check(s, "hsts", "Tell browsers to always use HTTPS", { hint: "Browsers remember this for a year, so turn it on once HTTPS works." })].filter(Boolean)); };
+  const groups = () => h("fieldset", 0, h("legend", 0, "Locations"), S.state.groups.map(g => h("label.check", 0, h("input", { type: "checkbox", checked: s.groups.includes(g.id), onchange: e => s.groups = e.target.checked ? [...s.groups, g.id] : s.groups.filter(x => x !== g.id) }), g.name)));
+  const save = e => { e.preventDefault(); act(e.submitter, slot, async () => {
+    const body = structuredClone(s); if (!body.name.trim()) body.name = body.domains[0] || "";
+    if (body.kind === "redirect") { body.pool = { ...newPool(), servers: [] }; body.paths = []; }
+    await api(isNew ? "POST" : "PUT", "sites" + (isNew ? "" : "/" + id), body); await refresh(); toast("Saved. It goes live when you apply."); location.hash = "#/websites";
+  }); };
+  drawDest(); drawTLS();
+  main.replaceChildren(h("h1", 0, isNew ? "Add website" : src.name), h("form.form", { onsubmit: save },
+    h("section.panel.pad", 0,
+      area(s, "domains", "Domains", { placeholder: "example.com\nwww.example.com", required: true, hint: "One per line. *.example.com matches every name directly or further below it." }),
+      input(s, "name", "Name", { hint: "Optional. Shown in this interface only." }),
+      S.state.groups.length > 1 && groups(),
+      select(s, "status", "Status", [["live", "Live"], ["maintenance", "Show a maintenance page"], ["off", "Turned off"]])),
+    h("section.panel.pad", 0, dest), h("section.panel.pad", 0, secure),
+    h("section.panel.pad", 0, h("details", 0, h("summary", 0, "More options"), h("div.form", 0,
+      area(s, "allow", "Only allow these addresses", { placeholder: "192.168.0.0/16", hint: "One address or range per line. Leave empty to allow everyone." }), poolOptions(s.pool)))),
+    slot, h("div.row", 0, h("button.primary", 0, "Save website"), h("a.button", { href: "#/websites" }, "Cancel"),
+      !isNew && h("button.danger", { type: "button", onclick: () => confirmThen("Delete " + src.name + "?", "It stays live until you apply the change.", "Delete website", async () => { await api("DELETE", "sites/" + id); location.hash = "#/websites"; }) }, "Delete website"))));
+};
+
+// ---- locations
+const machineText = m => ({
+  current: ["Up to date", "good"], behind: ["Catching up", "warn"], idle: ["Connected. Waiting for the first apply", "muted"], offline: [m.seen ? "Not connected since " + when(m.seen) : "Not connected", "bad"],
+  stopped: ["HAProxy isn't running", "bad"], failed: ["Update failed: " + m.error, "bad"],
+  takeover: [m.disk === "modified" ? "Its configuration was edited outside hadeck" : "Has an existing HAProxy configuration that hadeck didn't write", "warn"] })[m.state];
+pages.locations = main => {
+  const box = h("div.form");
+  main.replaceChildren(h("div.head", 0, h("h1", 0, "Locations"), h("button.primary", { onclick: addMachine }, "Connect a machine"), h("button", { onclick: addLocation }, "Add location")), box);
+  return { update: live(box, () => [S.state.groups, S.state.sites.map(s => s.groups), S.groups, S.machines], () => S.state.groups.map(g => {
+    const ms = S.machines.filter(m => m.group === g.id), n = S.state.sites.filter(s => s.groups.includes(g.id)).length, r = S.groups[g.id].rollout;
+    return h("section.panel", 0,
+      h("div.titled.head", 0, h("div", 0, h("h2", 0, g.name), h("p.small.muted", 0, plural(n, "website") + ", " + plural(ms.length, "machine"))), h("a.button", { href: "#/location/" + g.id }, "Location settings")),
+      r?.error && !r.active && S.groups[g.id].pending && h("div.titled", 0, errorNote({ message: "The last update failed. " + r.error, output: r.output })),
+      h("ul.list", 0, ms.length ? ms.map(machineRow) : h("li", 0, h("p.muted", 0, "No machines yet. Connect one to start serving websites here."))));
+  })) };
+};
+function machineRow(m) {
+  const [text, tone] = machineText(m);
+  const info = [m.live.version && "HAProxy " + m.live.version, m.platform, m.live.running && plural(m.live.conns, "connection"), m.seen && !m.canCheck && "changes can't be tested here"].filter(Boolean).join(", ");
+  const retry = (label, takeover) => h("button", { onclick: e => act(e.target, null, async () => { await api("POST", `machines/${m.id}/retry`, { takeover }); await refresh(); }) }, label);
+  return h("li", 0, h("div", 0, h("h3", 0, m.name), h("p.small." + tone, 0, text), info && h("p.small.muted", 0, info), m.output && h("details.small", 0, h("summary", 0, "HAProxy's message"), h("pre", 0, m.output))),
+    m.state === "failed" && retry("Try again", false),
+    m.state === "takeover" && S.groups[m.group].appliedAt && h("button", { onclick: () => confirmThen("Replace the configuration on " + m.name + "?", "The file on that machine is backed up first, in hadeck's data directory there. Anything it serves that isn't set up in hadeck will stop working.", "Replace configuration", () => api("POST", `machines/${m.id}/retry`, { takeover: true })) }, "Replace it"),
+    h("button", { onclick: () => editMachine(m) }, "Edit"));
+}
+function editMachine(m) {
+  const o = { name: m.name, group: m.group }, slot = h("div");
+  dialog(h("h2", 0, "Edit machine"), input(o, "name", "Name"), select(o, "group", "Location", S.state.groups.map(g => [g.id, g.name]), { hint: "Moving a machine makes it serve the new location's websites right away." }), slot,
+    h("div.row", 0, h("button.primary", { onclick: e => act(e.target, slot, async () => { await api("PUT", "machines/" + m.id, o); closeDialog(); await refresh(); }) }, "Save machine"), h("button", { onclick: closeDialog }, "Cancel"),
+      h("button.danger", { onclick: () => confirmThen("Remove " + m.name + "?", "hadeck stops managing it. HAProxy there keeps running with its current configuration.", "Remove machine", () => api("DELETE", "machines/" + m.id)) }, "Remove machine")));
+}
+function addLocation() {
+  const o = { name: "" }, slot = h("div");
+  dialog(h("h2", 0, "Add location"), h("p", 0, "A location is one or more HAProxy machines that serve the same websites."), input(o, "name", "Name", { placeholder: "Office" }), slot,
+    h("div.row", 0, h("button.primary", { onclick: e => act(e.target, slot, async () => { await api("POST", "groups", o); closeDialog(); await refresh(); }) }, "Add location"), h("button", { onclick: closeDialog }, "Cancel")));
+}
+function addMachine() {
+  const o = { group: S.state.groups[0].id }, slot = h("div");
+  dialog(h("h2", 0, "Connect a machine"), select(o, "group", "Location", S.state.groups.map(g => [g.id, g.name])), slot,
+    h("div.row", 0, h("button.primary", { onclick: e => act(e.target, slot, async () => {
+      const r = await api("POST", "join", o), known = new Set(S.machines.map(m => m.id));
+      const host = location.hostname, cmd = `./hadeck install agent ${host}:${S.agentPort} ${r.token}`;
+      const wait = h("p", { role: "status" }, "Waiting for the machine to connect.");
+      dialog(h("h2", 0, "Connect a machine"), h("p", 0, "Copy the hadeck program to the machine, then run this there as root. It installs HAProxy if needed."), h("pre.command", 0, cmd),
+        h("p.small.muted", 0, `The command works once, within ${r.minutes} minutes. If the machine can't reach this controller at ${host}, replace that with an address it can reach.`), wait,
+        h("div.row", 0, h("button.primary", { onclick: async () => { try { await navigator.clipboard.writeText(cmd); toast("Copied"); } catch { getSelection().selectAllChildren(document.querySelector("pre.command")); toast("Press Ctrl+C to copy"); } } }, "Copy command"), h("button", { onclick: closeDialog }, "Close")));
+      const t = setInterval(() => { if (!wait.isConnected || !$("dialog").open) return clearInterval(t); const m = S?.machines.find(m => !known.has(m.id)); if (m) { wait.className = "good"; wait.textContent = m.name + " is connected."; clearInterval(t); } }, 1000);
+    }) }, "Create join command"), h("button", { onclick: closeDialog }, "Cancel")));
+}
+pages.location = (main, id) => {
+  const src = S.state.groups.find(g => g.id === id);
+  if (!src) { location.hash = "#/locations"; return; }
+  const g = structuredClone(src), slot = h("div"), n = (k, t, hint) => input(g, k, t, { type: "number", min: "1", hint });
+  main.replaceChildren(h("h1", 0, src.name), h("form.form", { onsubmit: e => { e.preventDefault(); act(e.submitter, slot, async () => { await api("PUT", "groups/" + id, g); await refresh(); toast("Saved. It goes live when you apply."); location.hash = "#/locations"; }); } },
+    h("section.panel.pad", 0, input(g, "name", "Name", { required: true }),
+      select(g, "unknownHost", "When someone asks for a domain that isn't set up", [["404", "Show “not found”"], ["drop", "Don't answer"], ...S.state.sites.filter(s => s.groups.includes(id)).map(s => ["site:" + s.id, "Show " + s.name])]),
+      area(g, "trustedProxies", "Trusted proxies", { placeholder: "10.0.0.0/8", hint: "Addresses of proxies or CDNs in front of these machines, one per line. Visitor addresses they report are believed." })),
+    h("section.panel.pad", 0, h("div.two", 0, n("httpPort", "HTTP port"), n("httpsPort", "HTTPS port"), n("connectTimeout", "Connect timeout", "Seconds"), n("serverTimeout", "Response timeout", "Seconds"), n("tunnelTimeout", "WebSocket timeout", "Seconds"), n("maxConn", "Maximum connections")),
+      check(g, "ipv6", "Also listen on IPv6", { hint: "The machines need IPv6 turned on." })),
+    h("section.panel.pad", 0, area(g, "extraSections", "Extra HAProxy configuration", { code: true, rows: "7", placeholder: "listen database\n    mode tcp\n    bind :5432\n    server db 192.168.1.30:5432", hint: "Whole sections, added to the end of the file. Use this for anything that isn't a website." })),
+    slot, h("div.row", 0, h("button.primary", 0, "Save location"), h("a.button", { href: "#/locations" }, "Cancel"),
+      S.state.groups.length > 1 && h("button.danger", { type: "button", onclick: () => confirmThen("Delete " + src.name + "?", "It must have no machines and no websites.", "Delete location", async () => { await api("DELETE", "groups/" + id); location.hash = "#/locations"; }) }, "Delete location"))));
+};
+
+// ---- review and apply
+function diffLines(a, b) {
+  const skip = l => !l.startsWith("    description hadeck-"); a = a ? a.split("\n").filter(skip) : []; b = b.split("\n").filter(skip);
+  let s = 0; while (s < a.length && s < b.length && a[s] === b[s]) s++;
+  let e = 0; while (e < a.length - s && e < b.length - s && a[a.length - 1 - e] === b[b.length - 1 - e]) e++;
+  const x = a.slice(s, a.length - e), y = b.slice(s, b.length - e), out = a.slice(0, s).map(l => [" ", l]);
+  if (x.length * y.length > 4e6) out.push(...x.map(l => ["-", l]), ...y.map(l => ["+", l]));
+  else {
+    const w = y.length + 1, t = new Uint32Array((x.length + 1) * w);
+    for (let i = x.length - 1; i >= 0; i--) for (let j = y.length - 1; j >= 0; j--) t[i * w + j] = x[i] === y[j] ? t[(i + 1) * w + j + 1] + 1 : Math.max(t[(i + 1) * w + j], t[i * w + j + 1]);
+    let i = 0, j = 0;
+    while (i < x.length || j < y.length) {
+      if (i < x.length && j < y.length && x[i] === y[j]) out.push([" ", x[i++]]), j++;
+      else if (j >= y.length || (i < x.length && t[(i + 1) * w + j] >= t[i * w + j + 1])) out.push(["-", x[i++]]); else out.push(["+", y[j++]]);
+    }
+  }
+  return out.concat(e ? a.slice(-e).map(l => [" ", l]) : []);
+}
+function diffView(a, b) {
+  const d = diffLines(a, b), near = d.map((_, i) => d.slice(Math.max(0, i - 3), i + 4).some(l => l[0] !== " ")), box = h("pre.diff", { tabindex: "0", "aria-label": "Configuration changes" });
+  let gap = 0; const flush = () => { if (gap) box.append(h("div.gap", 0, plural(gap, "unchanged line"))); gap = 0; };
+  d.forEach(([k, l], i) => { if (near[i]) { flush(); box.append(h("div" + (k === "+" ? ".add" : k === "-" ? ".del" : ""), 0, k + " " + l)); } else gap++; });
+  flush(); return box;
+}
+const stepText = { waiting: "Tested, waiting", testing: "Testing", applying: "Updating", done: "Updated", failed: "Failed", undone: "Put back", offline: "Not connected, will catch up later" };
+function progress(id) {
+  const r = S.groups[id]?.rollout; if (!r) return null;
+  return h("section.panel", 0, h("div.titled", 0, h("h2", 0, groupName(id)), h("p." + (r.active ? "muted" : r.error ? "bad" : "good"), 0, r.active ? r.step : r.error ? "Not updated. " + r.error : "Live")),
+    r.output && r.error && h("div.titled", 0, h("pre.command", 0, r.output)),
+    h("ul.list", 0, r.machines.map(m => h("li", 0, h("span", 0, S.machines.find(x => x.id === m.id)?.name || m.id), h("span." + ({ done: "good", failed: "bad", undone: "warn" }[m.state] || "muted"), 0, stepText[m.state])))));
+}
+function watch(main, ids) {
+  const box = h("div.form");
+  main.replaceChildren(h("h1", 0, "Applying changes"), box);
+  return { update: live(box, () => ids.map(i => S.groups[i]?.rollout), () => {
+    const rs = ids.map(i => S.groups[i]?.rollout), done = rs.every(r => r && !r.active), bad = rs.some(r => r?.error);
+    if (done) main.firstChild.textContent = bad ? "Some changes aren't live" : "Changes are live";
+    return [...ids.map(progress), done && h("div.row", 0, h("a.button.primary", { href: "#/websites" }, "Back to websites"), bad && h("button", { onclick: () => { reviewing = null; route(); } }, "Review again"))];
+  }) };
+}
+let reviewing = null;
+pages.review = async main => {
+  const busy = Object.entries(S.groups).filter(([, g]) => g.rollout?.active).map(([id]) => id);
+  if (busy.length) return watch(main, busy);
+  const rs = await api("GET", "review");
+  if (!rs.length) { main.replaceChildren(h("h1", 0, "Review changes"), h("div.panel.empty", 0, h("p", 0, "Everything is live. There's nothing to apply."), h("a.button", { href: "#/websites" }, "Back to websites"))); return; }
+  const on = new Set(rs.map(r => r.group)), over = new Set(), o = { note: "" }, slot = h("div");
+  main.replaceChildren(h("h1", 0, "Review changes"), ...rs.map(r => {
+    const up = r.machines.filter(m => m.online), off = r.machines.filter(m => !m.online), own = up.filter(m => m.disk === "foreign" || m.disk === "modified");
+    return h("section.panel.pad", 0,
+      h("label.check", 0, h("input", { type: "checkbox", checked: true, onchange: e => e.target.checked ? on.add(r.group) : on.delete(r.group) }), h("div", 0, h("h2", 0, r.name),
+        h("p.small.muted", 0, r.machines.length ? "Goes to " + (up.length ? list(up.map(m => m.name)) : "no connected machine") + (off.length ? ". " + list(off.map(m => m.name)) + (off.length > 1 ? " aren't" : " isn't") + " connected and will catch up later" : "") : "No machines here yet. The first one you connect will pick this up."))),
+      own.map(m => h("div.note", 0, h("p", 0, m.disk === "modified" ? `The configuration on ${m.name} was edited outside hadeck.` : `${m.name} already has an HAProxy configuration that hadeck didn't write.`, " It will be backed up there, then replaced."),
+        h("details", 0, h("summary", 0, "Show the existing configuration"), h("pre", 0, m.diskCfg)),
+        h("label.check", 0, h("input", { type: "checkbox", onchange: e => e.target.checked ? over.add(m.id) : over.delete(m.id) }), "Replace the configuration on " + m.name))),
+      h("ul.changes", 0, r.changes.map(c => h("li", 0, c)), r.certs.map(c => h("li", 0, c.replace(" ", " certificate ")))),
+      h("details", 0, h("summary", 0, "Show the HAProxy configuration changes"), diffView(r.current, r.next)));
+  }), h("section.panel.pad", 0, input(o, "note", "Note", { placeholder: "Moved the blog to the new server", maxlength: "200", hint: "Optional. Shown in History." })), slot,
+    h("div.row", 0, h("button.primary", { onclick: e => act(e.target, slot, async () => {
+      const groups = [...on]; if (!groups.length) throw new Refused("Tick at least one location");
+      const miss = rs.filter(r => on.has(r.group)).flatMap(r => r.machines).filter(m => m.online && (m.disk === "foreign" || m.disk === "modified") && !over.has(m.id));
+      if (miss.length) throw new Refused("Confirm replacing the configuration on " + list(miss.map(m => m.name)) + ", or untick that location");
+      await api("POST", "apply", { groups, note: o.note, takeover: [...over] }); await refresh(); view = watch(main, groups); view.update();
+    }) }, "Apply changes"), h("a.button", { href: "#/websites" }, "Not now")),
+    h("p.small.muted", 0, "Each machine tests the configuration first. Machines are then updated one at a time, and a location goes back to its previous configuration if any of them fails."));
+};
+
+// ---- certificates
+pages.certificates = main => {
+  const box = h("div.panel"), up = { cert: "", key: "" }, own = { domains: [] }, s1 = h("div"), s2 = h("div");
+  const file = (k, label) => { const f = area(up, k, label, { code: true, rows: "5", placeholder: k === "cert" ? "-----BEGIN CERTIFICATE-----" : "-----BEGIN PRIVATE KEY-----" }); f.append(h("input", { type: "file", "aria-label": label + " file", onchange: async e => { const t = await e.target.files[0]?.text(); if (t) f.querySelector("textarea").value = up[k] = t; } })); return f; };
+  main.replaceChildren(h("h1", 0, "Certificates"), box,
+    h("section.panel.pad", 0, h("details", 0, h("summary", 0, "Add a certificate from elsewhere"), h("div.form", 0, file("cert", "Certificate"), h("p.small.muted", 0, "Include any intermediate certificates after your own."), file("key", "Private key"), s1,
+      h("div", 0, h("button.primary", { onclick: e => act(e.target, s1, async () => { await api("POST", "certs", up); await refresh(); route(); toast("Certificate added"); }) }, "Add certificate"))))),
+    h("section.panel.pad", 0, h("details", 0, h("summary", 0, "Create a self-signed certificate"), h("div.form", 0, h("p", 0, "For testing and internal use. Browsers warn visitors about it."), area(own, "domains", "Domains", { placeholder: "nas.lan\n*.home.lan", hint: "One per line" }), s2,
+      h("div", 0, h("button.primary", { onclick: e => act(e.target, s2, async () => { await api("POST", "certs/selfsigned", own); await refresh(); route(); toast("Certificate created"); }) }, "Create certificate"))))));
+  return { update: live(box, () => [S.certs, S.acme, S.state.sites], () => {
+    const wait = Object.entries(S.acme).map(([id, a]) => h("li", 0, h("div", 0, h("h3", 0, S.state.sites.find(s => s.id === id)?.name || id), a.busy ? h("p.small.muted", 0, "Getting a certificate") : h("p.small.bad", 0, a.error, h("br"), "Next try " + when(a.next))),
+      !a.busy && h("button", { onclick: e => act(e.target, null, async () => { await api("POST", "acme/" + id); await refresh(); }) }, "Try again now")));
+    if (!S.certs.length && !wait.length) return h("div.empty", 0, h("p", 0, "No certificates yet. Websites set to a free certificate get one after you apply, or you can add your own below."));
+    return h("ul.list", 0, wait, [...S.certs].sort((a, b) => a.expires.localeCompare(b.expires)).map(c => {
+      const left = Math.floor((new Date(c.expires) - Date.now()) / 864e5);
+      return h("li", 0, h("div", 0, h("h3", 0, c.domains.join(", ")), h("p.small.muted", 0, c.selfSigned ? "Self-signed" : "Issued by " + c.issuer, c.auto ? ", renews automatically" : "")),
+        h("span." + (left < 0 ? "bad" : left < 21 ? "warn" : "muted"), 0, left < 0 ? "Expired " + day(c.expires) : "Expires " + day(c.expires)),
+        h("button.danger", { onclick: () => confirmThen("Delete this certificate?", "Machines keep using it until you apply the change. Its private key can't be recovered from hadeck afterwards." + (c.auto ? " A new one is requested if a live website still needs it." : ""), "Delete certificate", () => api("DELETE", "certs/" + c.id)) }, "Delete"));
+    }));
+  }) };
+};
+
+// ---- history
+pages.history = async main => {
+  const hs = await api("GET", "history");
+  main.replaceChildren(h("h1", 0, "History"), h("div.panel", 0, !hs.length ? h("div.empty", 0, h("p", 0, "Each time you apply changes, the version is saved here."))
+    : h("ul.list", 0, hs.map(v => h("li", 0, h("div", 0, h("h3", 0, when(v.time)), h("p.small.muted", 0, v.note ? v.note + ". " : "", "Applied to " + list(v.groups.map(groupName)) + " with " + plural(v.sites, "website"))),
+      h("button", { onclick: () => confirmThen("Go back to this version?", "It replaces your current draft, including changes you haven't applied. Nothing goes live until you review and apply it.", "Load this version", async () => { await api("POST", `history/${v.id}/restore`); await refresh(); location.hash = "#/review"; }, false) }, "Load this version"))))));
+};
+
+// ---- settings
+pages.settings = main => {
+  const a = structuredClone(S.state.settings), cf = { token: "" }, pw = { current: "", password: "" }, [s1, s2, s3, s4] = [0, 0, 0, 0].map(() => h("div"));
+  const staging = "https://acme-staging-v02.api.letsencrypt.org/directory", known = ["https://acme-v02.api.letsencrypt.org/directory", staging];
+  const file = h("input", { type: "file", accept: ".json", "aria-label": "Backup file" });
+  main.replaceChildren(h("h1", 0, "Settings"),
+    h("section.panel.pad", 0, h("h2", 0, "Free certificates"),
+      input(a, "acmeEmail", "Contact email", { type: "email", hint: "Optional. The certificate authority may write to it about problems." }),
+      select(a, "acmeDirectory", "Certificate authority", [[known[0], "Let's Encrypt"], [staging, "Let's Encrypt staging, for testing"], ...(known.includes(a.acmeDirectory) ? [] : [[a.acmeDirectory, a.acmeDirectory]])]),
+      check(a, "acmeAgree", h("span", 0, "I accept the ", h("a", { href: "https://letsencrypt.org/repository/", target: "_blank", rel: "noreferrer" }, "Let's Encrypt terms"))), s1,
+      h("div", 0, h("button.primary", { onclick: e => act(e.target, s1, async () => { await api("PUT", "settings", a); await refresh(); toast("Saved. It takes effect when you apply."); }) }, "Save certificate settings"))),
+    h("section.panel.pad", 0, h("h2", 0, "Cloudflare"), h("p", 0, S.cloudflare ? "A token is saved. Enter a new one to replace it." : "Needed for certificates checked through DNS. Create an API token with Zone: Read and DNS: Edit for the domains you need."),
+      input(cf, "token", "API token", { type: "password", autocomplete: "off" }), s2,
+      h("div.row", 0, h("button.primary", { onclick: e => act(e.target, s2, async () => { if (!cf.token.trim()) throw new Refused("Enter a token first"); const r = await api("PUT", "cloudflare", cf); await refresh(); await route(); toast("Token works for " + list(r.zones)); }) }, "Save token"),
+        S.cloudflare && h("button.danger", { onclick: () => confirmThen("Remove the Cloudflare token?", "Certificates checked through DNS can't be renewed without it.", "Remove token", async () => { await api("PUT", "cloudflare", { token: "" }); await refresh(); route(); }) }, "Remove token"))),
+    h("section.panel.pad", 0, h("h2", 0, "Password"), input(pw, "current", "Current password", { type: "password", autocomplete: "current-password" }), input(pw, "password", "New password", { type: "password", autocomplete: "new-password", hint: "At least 10 characters. Signs out everyone else." }), s3,
+      h("div", 0, h("button.primary", { onclick: e => act(e.target, s3, async () => { await api("POST", "password", pw); await route(); toast("Password changed"); }) }, "Change password"))),
+    h("section.panel.pad", 0, h("h2", 0, "Copy your setup"), h("p", 0, "Saves websites, locations and settings to a file. Certificates, machines and tokens aren't included; for a full backup, copy hadeck's data directory."),
+      h("div", 0, h("button", { onclick: () => { const u = URL.createObjectURL(new Blob([JSON.stringify(S.state, null, 2)], { type: "application/json" })); h("a", { href: u, download: "hadeck-setup.json" }).click(); setTimeout(() => URL.revokeObjectURL(u), 1000); } }, "Save to a file")),
+      h("label.field", 0, h("span", 0, "Load from a file"), file), s4,
+      h("div", 0, h("button", { onclick: e => act(e.target, s4, async () => { const f = file.files[0]; if (!f) throw new Refused("Choose a file first"); let j; try { j = JSON.parse(await f.text()); } catch { throw new Refused("That file isn't a hadeck setup file"); } await api("POST", "import", j); await refresh(); location.hash = "#/review"; }) }, "Load into the draft"))),
+    h("p.small.muted", 0, "hadeck " + S.version));
+};
+
+start();

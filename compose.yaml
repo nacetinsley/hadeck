@@ -1,0 +1,18 @@
+# A controller that also runs HAProxy itself. First start:
+#   docker compose up -d && docker compose logs hadeck   (shows the setup code)
+services:
+  hadeck:
+    build: .
+    init: true
+    restart: unless-stopped
+    environment:
+      HADECK_WITH_AGENT: "1" # remove to only manage other machines
+    ports:
+      - "80:80"
+      - "443:443"
+      - "8443:8443" # web interface; keep it off the internet
+      - "8444:8444" # other machines' agents connect here
+    volumes:
+      - hadeck:/data
+volumes:
+  hadeck:

@@ -1,0 +1,19 @@
+// Stand-ins used by e2e.sh: echo web servers and a fake Cloudflare API that
+// publishes records to pebble-challtestsrv.
+const http = require("http");
+for (const [port, name] of [[8001, "one"], [8002, "two"], [8003, "three"]])
+  http.createServer((q, s) => s.end(JSON.stringify({ name, url: q.url, host: q.headers.host, xff: q.headers["x-forwarded-for"], proto: q.headers["x-forwarded-proto"] }) + "\n")).listen(port);
+const recs = {}; let n = 0;
+http.createServer((q, s) => {
+  let b = ""; q.on("data", d => b += d).on("end", async () => {
+    const ok = r => s.end(JSON.stringify({ success: true, errors: [], result: r }));
+    if (q.headers.authorization !== "Bearer good-token") { s.statusCode = 403; return s.end('{"success":false,"errors":[{"message":"Invalid API token"}]}'); }
+    const u = new URL(q.url, "http://x");
+    if (u.pathname === "/zones") { const w = u.searchParams.get("name"); return ok(!w || w === "dns.test" ? [{ id: "z1", name: "dns.test", name_servers: [] }] : []); }
+    const chall = (p, d) => fetch("http://challtestsrv:8055/" + p, { method: "POST", body: JSON.stringify(d) });
+    if (q.method === "POST") { const r = JSON.parse(b); recs[++n] = r.name; await chall("set-txt", { host: r.name + ".", value: r.content }); return ok({ id: String(n) }); }
+    if (q.method === "DELETE") { const id = u.pathname.split("/").pop(); await chall("clear-txt", { host: recs[id] + "." }); delete recs[id]; return ok({ id }); }
+    if (u.pathname === "/left") return ok(Object.keys(recs).length);
+    s.statusCode = 404; s.end("{}");
+  });
+}).listen(8009);

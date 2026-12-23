@@ -1,0 +1,216 @@
+// End-to-end test: a controller, three HAProxy machines at two locations, and a
+// local certificate authority, all in throwaway containers.
+// Needs Docker, Node, build/hadeck and the hadeck-test:* images; see test/run.sh.
+const { execFileSync: x, spawnSync } = require("child_process");
+const http = require("http"), https = require("https"), path = require("path"), tls = require("tls");
+const root = path.resolve(__dirname, "..").replace(/\\/g, "/");
+// "core" and "certs" are independent and can run at the same time.
+const part = process.argv[2] || "core", B = part === "certs" ? 19000 : 18000;
+const NET = "hadeck-e2e-" + part, names = ["ctl", "a1", "a2", "b1", "helper", "challtestsrv", "pebble"].map(n => NET + "-" + n);
+const env = { ...process.env, MSYS_NO_PATHCONV: "1" };
+const d = (...a) => x("docker", a, { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"] }).trim();
+const clean = () => { spawnSync("docker", ["rm", "-fv", ...names], { env }); spawnSync("docker", ["network", "rm", NET], { env }); };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let fails = 0, cookie = "";
+const ok = (c, m, extra) => { console.log((c ? "ok   " : "FAIL ") + m + (c || extra === undefined ? "" : "  got: " + JSON.stringify(extra))); if (!c) fails++; };
+
+async function api(method, p, body) {
+  const r = await fetch(`http://127.0.0.1:${B + 400}` + p, { method, headers: { "X-Hadeck": "1", cookie }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const c = r.headers.get("set-cookie"); if (c) cookie = c.split(";")[0];
+  const j = await r.json(); j && typeof j === "object" && !Array.isArray(j) && (j._ = r.status);
+  return j;
+}
+const state = () => api("GET", "/api/state");
+async function until(what, fn, secs = 40) {
+  for (const end = Date.now() + secs * 1000; Date.now() < end; await sleep(300)) { const v = await fn().catch(() => null); if (v) return v; }
+  ok(false, "timed out waiting for " + what); return null;
+}
+async function apply(groups, takeover = []) {
+  const r = await api("POST", "/api/apply", { groups, note: "e2e", takeover });
+  if (r._ !== 200) return { error: r.error };
+  const s = await until("rollout", async () => { const s = await state(); return groups.every(g => !s.groups[g].rollout.active) && s; }, 60);
+  return s ? s.groups[groups[0]].rollout : { error: "timeout" };
+}
+function get(port, host, p = "/", o = {}) {
+  return new Promise(res => {
+    const m = o.tls ? https : http;
+    const q = m.request({ host: "127.0.0.1", port, path: p, agent: false, servername: o.tls ? host : undefined, rejectUnauthorized: false, headers: { host, ...o.headers }, timeout: 4000 }, r => {
+      let b = ""; const cert = o.tls && r.socket.getPeerCertificate();
+      r.on("data", c => b += c).on("end", () => { let j = null; try { j = JSON.parse(b); } catch {} res({ code: r.statusCode, h: r.headers, b, j, cert }); });
+    });
+    q.on("error", e => res({ code: 0, b: e.message, h: {} })).on("timeout", () => q.destroy(new Error("timeout"))).end();
+  });
+}
+const srv = (address, port) => ({ address, port });
+const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status: "live", kind: "proxy", tls: "off", pool: { servers: [srv("helper", 8001)] }, ...o });
+
+(async () => {
+  clean();
+  d("network", "create", NET);
+  const ip = n => d("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", NET + "-" + n);
+  let helperIP = "";
+  const up = (n, args) => d("run", "-d", "--init", "--name", NET + "-" + n, "--hostname", n, "--network", NET, "--add-host", "hosts-only.lan:" + (helperIP || "127.0.0.1"), "--network-alias", n, ...args);
+  up("helper", ["-v", root + "/test:/t:ro", "node:22-alpine", "node", "/t/helper.js"]);
+  helperIP = ip("helper");
+  up("challtestsrv", ["-p", `127.0.0.1:${B + 55}:8055`, "ghcr.io/letsencrypt/pebble-challtestsrv", "-defaultIPv6", ""]);
+  up("pebble", ["-e", "PEBBLE_VA_NOSLEEP=1", "-e", "PEBBLE_WFE_NONCEREJECT=0", "-v", root + "/test/pebble.json:/p.json:ro", "ghcr.io/letsencrypt/pebble", "-config", "/p.json", "-dnsserver", "challtestsrv:8053"]);
+  d("cp", NET + "-pebble:/test/certs/pebble.minica.pem", root + "/build/minica.pem");
+  const bin = ["-v", root + "/build:/b:ro"];
+  up("ctl", [...bin, "-p", `127.0.0.1:${B + 400}:8443`, "-e", "HADECK_HTTP=1", "-e", "SSL_CERT_FILE=/b/minica.pem", "-e", "HADECK_CLOUDFLARE_API=http://helper:8009", "hadeck-test:deb13", "/b/hadeck", "controller"]);
+  const m = (n, img, a, b) => up(n, [...bin, "-p", `127.0.0.1:${a}:80`, "-p", `127.0.0.1:${b}:443`, "hadeck-test:" + img, "sh", "-c", "while ! [ -f /var/lib/hadeck-agent/agent.json ]; do sleep .2; done; exec /b/hadeck agent"]);
+  m("a1", "deb13", B + 81, B + 441); m("a2", "deb12", B + 82, B + 442); m("b1", "alpine", B + 83, B + 443);
+
+  // ---- setup and sign-in
+  await until("controller", async () => (await api("GET", "/api/session")).setup);
+  ok((await state())._ === 401, "API refuses visitors who aren't signed in");
+  ok((await fetch(`http://127.0.0.1:${B + 400}/api/login`, { method: "POST", body: "{}" })).status === 403, "requests without the custom header are refused");
+  ok((await api("POST", "/api/setup", { code: "nope", password: "longenough1" }))._ === 403, "wrong setup code refused");
+  const code = d("exec", NET + "-ctl", "cat", "/var/lib/hadeck/setup-code");
+  ok((await api("POST", "/api/setup", { code, password: "longenough1" }))._ === 200, "setup code works");
+  ok((await api("POST", "/api/setup", { code, password: "longenough2" }))._ === 403, "setup code works only once");
+
+  // ---- joining
+  const office = (await api("POST", "/api/groups", { name: "Office" })).id;
+  const tok = async g => (await api("POST", "/api/join", { group: g })).token;
+  const t1 = await tok("main");
+  d("exec", NET + "-a1", "/b/hadeck", "join", "ctl", t1);
+  ok(spawnSync("docker", ["exec", NET + "-a2", "/b/hadeck", "join", "ctl", t1], { env }).status !== 0, "a join token can't be used twice");
+  const t2 = await tok("main");
+  ok(spawnSync("docker", ["exec", NET + "-a2", "/b/hadeck", "join", "ctl", "0".repeat(64) + t2.slice(64)], { env, encoding: "utf8" }).stderr.includes("not the controller"), "agent refuses a controller with the wrong fingerprint");
+  d("exec", NET + "-a2", "/b/hadeck", "join", "ctl", t2);
+  d("exec", NET + "-b1", "/b/hadeck", "join", "ctl:8444", await tok(office));
+  let s = await until("machines", async () => { const s = await state(); return s.machines.filter(m => m.state !== "offline").length === 3 && s; });
+  let r;
+  const id = Object.fromEntries(s.machines.map(m => [m.name, m.id]));
+  ok(s.machines.every(m => m.state === "takeover"), "machines with the distribution's own config ask before replacing it", s.machines.map(m => m.state));
+
+  if (part === "certs") await certs(); else await core();
+  console.log(fails ? `\n${fails} FAILED` : "\nall passed");
+  if (!process.argv.includes("--keep")) clean();
+  process.exit(fails ? 1 : 0);
+
+  async function core() {
+  // ---- first apply
+  await api("POST", "/api/sites", site("Blog", ["blog.test", "www.blog.test"], ["main"], { tls: "cert", redirectHttps: true, hsts: true, paths: [{ path: "/api", strip: true, pool: { servers: [srv("helper", 8002)], healthPath: "/health" } }] }));
+  await api("POST", "/api/sites", site("Wild", ["*.blog.test"], ["main"], { pool: { servers: [srv("helper", 8003)] } }));
+  await api("POST", "/api/sites", site("Both", ["both.test"], ["main", office]));
+  await api("POST", "/api/sites", site("Names", ["names.test"], ["main"], { pool: { servers: [srv("helper", 8001), srv("helper", 8002), srv("hosts-only.lan", 8003)] } }));
+  const applied = Date.now();
+  await api("POST", "/api/sites", site("Moved", ["moved.test"], [office], { kind: "redirect", redirectTo: "https://new.test/", redirectKeep: true, redirectCode: 308 }));
+  await api("POST", "/api/sites", site("Down", ["down.test"], [office], { status: "maintenance" }));
+  await api("POST", "/api/sites", site("Private", ["private.test"], [office], { allow: ["203.0.113.0/24"] }));
+  ok((await api("POST", "/api/sites", site("Dup", ["both.test"], [office])))._ === 400, "duplicate domain at one location refused");
+  await api("POST", "/api/certs/selfsigned", { domains: ["blog.test", "*.blog.test"] });
+  r = await apply(["main"]);
+  ok(/Confirm replacing/.test(r.error), "apply without confirming replacement is refused", r);
+  r = await apply(["main", office], Object.values(id));
+  ok(r.error === "" && r.machines.every(m => m.state === "done"), "first apply succeeds on every machine", r);
+  s = await until("current", async () => { const s = await state(); return s.machines.every(m => m.state === "current") && s; });
+  ok(s && Object.values(s.groups).every(g => !g.pending), "nothing left to apply");
+  ok(d("exec", NET + "-a1", "sh", "-c", "ls /var/lib/hadeck-agent/backups | wc -l") === "1", "the replaced config was backed up");
+
+  // ---- traffic
+  for (const [n, p, q] of [["a1", B + 81, B + 441], ["a2", B + 82, B + 442]]) {
+    r = await get(p, "blog.test", "/x?y=1");
+    ok(r.code === 301 && r.h.location === "https://blog.test/x?y=1", n + " redirects to HTTPS", r.h.location);
+    r = await get(q, "www.blog.test", "/x", { tls: 1, headers: { "x-forwarded-for": "6.6.6.6" } });
+    ok(r.j?.name === "one" && r.j.proto === "https" && !/6\.6/.test(r.j.xff), n + " serves HTTPS and ignores a forged visitor address", r.j);
+    ok(!!r.h["strict-transport-security"] && r.cert.subject.CN === "blog.test", n + " sends HSTS and the right certificate");
+    r = await get(q, "blog.test", "/api/users", { tls: 1 });
+    ok(r.j?.name === "two" && r.j.url === "/users", n + " routes and strips /api", r.j);
+    r = await get(q, "blog.test", "/apiary", { tls: 1 });
+    ok(r.j?.name === "one", n + " doesn't confuse /apiary with /api", r.j);
+    r = await get(p, "other.blog.test");
+    ok(r.j?.name === "three", n + " matches the wildcard", r.j);
+  }
+  ok((await get(B + 83, "both.test")).j?.name === "one", "website at two locations works at the second");
+  ok((await get(B + 83, "blog.test")).code === 404, "a website is absent from locations it isn't assigned to");
+  r = await get(B + 83, "moved.test", "/a?b=c");
+  ok(r.code === 308 && r.h.location === "https://new.test/a?b=c", "redirect website keeps the path", r.h);
+  ok((await get(B + 83, "down.test")).code === 503, "maintenance page");
+  ok((await get(B + 83, "private.test")).code === 403, "address allowlist");
+  ok(d("exec", NET + "-b1", "ls", "/var/lib/hadeck-agent/certs") === "_default.pem", "certificates aren't sent where they aren't needed");
+  s = await until("health", async () => { const s = await state(); return s.health.blog?.length === 4 && s.health.blog.every(h => h.status === "up") && s; });
+  ok(!!s, "server health reaches the controller");
+
+  // ---- bad changes
+  s = await state();
+  let blog = s.state.sites.find(x => x.id === "blog");
+  await api("PUT", "/api/sites/blog", { ...blog, pool: { ...blog.pool, customLines: "not-a-directive" } });
+  r = await apply(["main"]);
+  ok(/rejected/.test(r.error) && /not-a-directive/.test(r.output), "HAProxy's own test blocks a bad directive", r);
+  ok((await get(B + 441, "blog.test", "/", { tls: 1 })).code === 200, "still serving after the refused change");
+  await api("PUT", "/api/sites/blog", blog);
+
+  // a2 can't open port 9999, so a1 must go back too
+  d("exec", "-d", NET + "-a2", "/b/hadeck", "controller", "-data", "/tmp/x", "-listen", ":9999", "-agent-listen", ":9998", "-acme-listen", "127.0.0.1:9997");
+  await sleep(500);
+  const main = s.state.groups.find(g => g.id === "main");
+  await api("PUT", "/api/groups/main", { ...main, httpPort: 9999 });
+  r = await apply(["main"]);
+  const st = Object.fromEntries((r.machines || []).map(m => [m.id, m.state]));
+  ok(r.error && st[id.a1] === "undone" && st[id.a2] === "failed", "failure on the second machine undoes the first", r);
+  ok((await get(B + 81, "both.test")).code === 200 && (await get(B + 82, "both.test")).code === 200, "both machines still serve the old config");
+  s = await state();
+  ok(s.groups.main.pending, "the failed change is still a draft");
+  await api("POST", "/api/discard");
+  ok(!(await state()).groups.main.pending, "discard returns to what's applied");
+
+  // ---- offline machine catches up
+  d("stop", "-t", "2", NET + "-a2");
+  await until("a2 offline", async () => (await state()).machines.find(m => m.name === "a2").state === "offline");
+  await api("POST", "/api/sites", site("Late", ["late.test"], ["main"], { pool: { servers: [srv("helper", 8002)] } }));
+  r = await apply(["main"]);
+  ok(r.error === "" && r.machines.find(m => m.id === id.a2).state === "offline", "apply goes ahead with one machine offline", r);
+  d("start", NET + "-a2");
+  ok(!!await until("catch-up", async () => (await get(B + 82, "late.test")).j?.name === "two"), "the machine catches up when it returns");
+
+  await sleep(Math.max(0, 45000 - (Date.now() - applied)));
+  s = await state();
+  ok(s.health.names.filter(h => h.machine === "a1").every(h => h.status === "up"), "servers sharing a name, or named only in /etc/hosts, stay up", s.health.names);
+
+  // ---- outside edits
+  d("exec", NET + "-b1", "sh", "-c", "echo '# edit' >> /etc/haproxy/haproxy.cfg");
+  ok(!!await until("edit noticed", async () => (await state()).machines.find(m => m.name === "b1").state === "takeover"), "an edit made on the machine is noticed");
+  ok((await api("POST", `/api/machines/${id.b1}/retry`, { takeover: true }))._ === 200, "and can be replaced");
+
+  // ---- history, removal, controller outage
+  const h = await api("GET", "/api/history");
+  ok(h.length === 2, "history has every apply", h.length);
+  await api("POST", `/api/history/${h[h.length - 1].id}/restore`);
+  ok(!(await state()).state.sites.some(x => x.id === "late"), "an old version can be restored to the draft");
+  ok((await get(B + 81, "late.test")).code === 200, "restoring doesn't touch live websites");
+  await api("DELETE", "/api/machines/" + id.b1);
+  await sleep(1000);
+  ok((await state()).machines.length === 2, "a removed machine stays out");
+  d("restart", "-t", "2", NET + "-ctl");
+  ok((await get(B + 81, "both.test")).code === 200, "websites work while the controller restarts");
+  await until("controller", async () => (await api("GET", "/api/session"))._);
+  ok((await api("POST", "/api/login", { password: "wrong" }))._ === 403 && (await api("POST", "/api/login", { password: "longenough1" }))._ === 200, "sign-in after restart");
+  ok(!!await until("reconnect", async () => (await state()).machines.every(m => m.state === "current")), "agents reconnect by themselves");
+  for (let i = 0; i < 5; i++) await api("POST", "/api/login", { password: "wrong" });
+  ok((await api("POST", "/api/login", { password: "longenough1" }))._ === 429, "repeated wrong passwords are locked out");
+  }
+
+  async function certs() {
+  // ---- certificates
+  await fetch(`http://127.0.0.1:${B + 55}/set-default-ipv4`, { method: "POST", body: JSON.stringify({ ip: ip("a1") }) });
+  await api("PUT", "/api/settings", { acmeEmail: "a@example.com", acmeAgree: true, acmeDirectory: "https://pebble:14000/dir" });
+  ok((await api("PUT", "/api/cloudflare", { token: "bad" }))._ === 400, "bad Cloudflare token refused");
+  ok((await api("PUT", "/api/cloudflare", { token: "good-token" })).zones?.[0] === "dns.test", "Cloudflare token accepted");
+  ok(!JSON.stringify(await state()).includes("good-token"), "the token isn't sent back to the browser");
+  await api("POST", "/api/sites", site("Auto", ["auto.test"], ["main"], { tls: "acme", redirectHttps: true }));
+  await api("POST", "/api/sites", site("Dns", ["dns.test", "*.dns.test"], ["main", office], { tls: "acme-dns" }));
+  r = await apply(["main", office], Object.values(id));
+  ok(r.error === "", "apply websites with automatic certificates", r);
+  const issued = (port, host) => until("certificate for " + host, async () => /Pebble/.test((await get(port, host, "/", { tls: 1 })).cert?.issuer?.CN), 60);
+  const all = await Promise.all([issued(B + 441, "auto.test"), issued(B + 442, "auto.test"), issued(B + 441, "dns.test"), issued(B + 443, "sub.dns.test")]);
+  ok(all[0] && all[1], "HTTP certificate is issued and reaches both machines", (await state()).acme);
+  ok(all[2] && all[3], "Cloudflare DNS wildcard certificate reaches both locations", (await state()).acme);
+  s = await until("settled", async () => { const s = await state(); return s.machines.every(m => m.state === "current") && Object.values(s.groups).every(g => !g.pending && !g.rollout.active) && s; });
+  ok(!!s, "no unapplied changes after issuing");
+  const left = d("exec", NET + "-ctl", "curl", "-s", "-H", "Authorization: Bearer good-token", "http://helper:8009/left");
+  ok(JSON.parse(left).result === 0, "DNS records are cleaned up", left);
+
+  }
+})().catch(e => { console.error(e.stderr || e); process.exit(1); });

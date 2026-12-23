@@ -1,0 +1,245 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+func srv(a string, p int) Server { return Server{Address: a, Port: p} }
+
+func fullState() State {
+	st := defaultState()
+	st.Groups[0].TrustedProxies = []string{"10.0.0.0/8", "fd00::1"}
+	st.Groups[0].UnknownHost = "site:blog"
+	st.Groups[0].ExtraSections = "listen mysql\n    mode tcp\n    bind 127.0.0.1:33060\n    server a 127.0.0.1:3306"
+	st.Sites = []Site{
+		{ID: "blog", Name: "Bob's \"blog\" # {x}", Domains: []string{"Blog.Example.com.", "www.example.com"}, TLS: "acme", RedirectHTTPS: true, HSTS: true,
+			Pool: Pool{Servers: []Server{srv("127.0.0.1", 8001), {Address: "::1", Port: 8002, Backup: true, Weight: 5}}, HealthPath: "/health?x=1&y=2", Sticky: true},
+			Paths: []Path{{Path: "/api/", Strip: true, Pool: Pool{Servers: []Server{{Address: "localhost", Port: 9443, TLS: true, TLSVerify: true}}}},
+				{Path: "/api/v2.0", Pool: Pool{Servers: []Server{{Address: "10.1.1.1", Port: 443, TLS: true, Disabled: true}}, HostHeader: "in.example.com:8443", CustomLines: "http-request set-header X-A b"}}}},
+		{ID: "wild", Name: "Wild", Domains: []string{"*.example.com"}, TLS: "cert", Allow: []string{"192.168.0.0/16", "::1"}, Pool: Pool{Servers: []Server{srv("127.0.0.1", 8003)}, Balance: "leastconn"}},
+		{ID: "old", Name: "Old", Domains: []string{"old.example.org"}, Kind: "redirect", RedirectTo: "https://blog.example.com/x?a=1", RedirectCode: 301},
+		{ID: "keep", Name: "Keep", Domains: []string{"keep.example.org"}, Kind: "redirect", RedirectTo: "https://blog.example.com/", RedirectKeep: true},
+		{ID: "down", Name: "Down", Domains: []string{"down.example.org"}, Status: "maintenance", Pool: Pool{Servers: []Server{srv("127.0.0.1", 1)}}},
+		{ID: "off", Name: "Off", Domains: []string{"down.example.org"}, Status: "off", Pool: Pool{Servers: []Server{srv("127.0.0.1", 1)}}},
+	}
+	for i := range st.Sites {
+		st.Sites[i].Groups = []string{"main"}
+	}
+	return st
+}
+
+func testAgent(t *testing.T) *Agent {
+	return newAgent(options{data: t.TempDir(), config: t.TempDir() + "/haproxy.cfg", mode: "none", bin: findHAProxy(), acmeAddr: "127.0.0.1:8405"})
+}
+
+func (a *Agent) bundle(st State, certs map[string]string) Bundle {
+	return bundleFor(&Applied{State: st, Certs: certs}, "main", a.report().Env)
+}
+
+// Real HAProxy must accept what we generate.
+func TestHAProxyAccepts(t *testing.T) {
+	a := testAgent(t)
+	if a.ctl.Bin == "" {
+		t.Skip("haproxy not installed")
+	}
+	v, _ := exec.Command(a.ctl.Bin, "-v").Output()
+	t.Log(strings.SplitN(string(v), "\n", 2)[0])
+	many := defaultState()
+	for i := 0; i < 90; i++ {
+		many.Groups[0].TrustedProxies = append(many.Groups[0].TrustedProxies, "10.0."+string(rune('0'+i/10))+"."+string(rune('0'+i%10)))
+	}
+	for _, name := range []string{"empty", "full", "ipv6", "ports", "many"} {
+		st := fullState()
+		switch name {
+		case "empty":
+			st = defaultState()
+		case "ipv6":
+			st.Groups[0].IPv6 = true
+			st.Groups[0].UnknownHost = "drop"
+			st.Groups[0].TrustedProxies = nil
+		case "ports":
+			st.Groups[0].HTTPPort, st.Groups[0].HTTPSPort = 8080, 9443
+		case "many":
+			st = many
+		}
+		if err := st.normalize(); err != nil {
+			t.Fatal(name, err)
+		}
+		pem, _ := selfSigned([]string{"*.example.com"}, 10)
+		b := a.bundle(st, map[string]string{"wildcard-example-com": string(pem)})
+		out, err := a.check(b)
+		if err != nil || strings.Contains(out, "WARNING") {
+			t.Errorf("%s: %v\n%s\n%s", name, err, out, b.Cfg)
+		}
+	}
+}
+
+func TestRejectsBadInput(t *testing.T) {
+	cases := map[string]func(*State){
+		"domain newline":   func(s *State) { s.Sites[0].Domains = []string{"a.com\nbackend x"} },
+		"domain space":     func(s *State) { s.Sites[0].Domains = []string{"a.com }"} },
+		"name newline":     func(s *State) { s.Sites[0].Name = "x\nglobal" },
+		"server space":     func(s *State) { s.Sites[0].Pool.Servers[0].Address = "1.1.1.1 ssl" },
+		"server zone":      func(s *State) { s.Sites[0].Pool.Servers[0].Address = "fe80::1%x y" },
+		"path quote":       func(s *State) { s.Sites[0].Paths[0].Path = "/a'b" },
+		"health space":     func(s *State) { s.Sites[0].Pool.HealthPath = "/a b" },
+		"host header":      func(s *State) { s.Sites[0].Pool.HostHeader = "a b" },
+		"allow":            func(s *State) { s.Sites[0].Allow = []string{"1.1.1.1 }"} },
+		"allow zone":       func(s *State) { s.Sites[0].Allow = []string{"fe80::1%a b"} },
+		"custom section":   func(s *State) { s.Sites[0].Pool.CustomLines = "http-reuse safe\n  backend x" },
+		"custom quoted":    func(s *State) { s.Sites[0].Pool.CustomLines = `"global"` },
+		"redirect format":  func(s *State) { s.Sites[2].RedirectTo = "https://a/%[env(X)]" },
+		"redirect scheme":  func(s *State) { s.Sites[2].RedirectTo = "javascript:alert(1)" },
+		"duplicate domain": func(s *State) { s.Sites[1].Domains = []string{"www.example.com"} },
+		"acme wildcard":    func(s *State) { s.Sites[0].Domains = []string{"*.a.com"} },
+		"bad id":           func(s *State) { s.Sites[0].ID = "../x" },
+		"unknown site":     func(s *State) { s.Groups[0].UnknownHost = "site:nope" },
+		"same ports":       func(s *State) { s.Groups[0].HTTPSPort = 80 },
+		"no servers":       func(s *State) { s.Sites[0].Pool.Servers = nil },
+		"acme http":        func(s *State) { s.Settings.AcmeDirectory = "http://x" },
+		"trusted":          func(s *State) { s.Groups[0].TrustedProxies = []string{"x"} },
+	}
+	for name, f := range cases {
+		st := fullState()
+		f(&st)
+		if err := st.normalize(); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	st := fullState()
+	if err := st.normalize(); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestCertUpload(t *testing.T) {
+	dir := t.TempDir()
+	a, _ := selfSigned([]string{"*.a.com", "a.com"}, 10)
+	b, _ := selfSigned([]string{"b.com"}, 10)
+	id, err := saveUploaded(dir, string(a), "")
+	if err != nil || id != "wildcard-a-com" {
+		t.Fatal(id, err)
+	}
+	if l := listCerts(dir); len(l) != 1 || len(l[0].Domains) != 2 {
+		t.Fatal(l)
+	}
+	cert := string(a[:strings.Index(string(a), "-----BEGIN PRIVATE")])
+	key := string(b[strings.Index(string(b), "-----BEGIN PRIVATE"):])
+	if _, err := saveUploaded(dir, cert, key); err == nil {
+		t.Error("mismatched key accepted")
+	}
+	if _, err := saveUploaded(dir, cert, ""); err == nil {
+		t.Error("missing key accepted")
+	}
+	old, _ := selfSigned([]string{"c.com"}, -1)
+	if _, err := saveUploaded(dir, string(old), ""); err == nil {
+		t.Error("expired certificate accepted")
+	}
+}
+
+func TestPasswordAndSetup(t *testing.T) {
+	s, _ := openStore(t.TempDir())
+	if !s.needsSetup() {
+		t.Fatal("should need setup")
+	}
+	c1, _ := s.setupCode()
+	c2, _ := s.setupCode()
+	if c1 != c2 || len(c1) != 19 {
+		t.Fatal(c1, c2)
+	}
+	if s.setPassword("short") == nil {
+		t.Error("short password accepted")
+	}
+	if err := s.setPassword("correct horse"); err != nil {
+		t.Fatal(err)
+	}
+	if s.needsSetup() || !s.checkPassword("correct horse") || s.checkPassword("wrong horse!") {
+		t.Error("password check is wrong")
+	}
+}
+
+func TestTakeoverAndRollback(t *testing.T) {
+	a := testAgent(t)
+	os.WriteFile(a.ctl.Config, []byte("global\n"), 0o644)
+	one := a.bundle(defaultState(), nil)
+	if _, err := a.apply(one, false); err == nil {
+		t.Fatal("overwrote a foreign config without asking")
+	}
+	if _, err := a.apply(one, true); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadDir(a.path("backups")); len(b) != 1 {
+		t.Error("no backup of the foreign config")
+	}
+	if k, _ := a.diskState(); k != "ours" {
+		t.Fatal(k)
+	}
+	if err := a.rollback("other"); err != nil {
+		t.Fatal(err)
+	}
+	if k, _ := a.diskState(); k != "ours" {
+		t.Error("rolled back a config that wasn't in place")
+	}
+	pem, _ := selfSigned([]string{"x.com"}, 10)
+	st := defaultState()
+	st.Groups[0].MaxConn = 99
+	two := a.bundle(st, map[string]string{"x-com": string(pem)})
+	if _, err := a.apply(two, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.readCerts()) != 1 {
+		t.Error("certificate missing")
+	}
+	if err := a.rollback(two.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r := a.report(); r.Running != one.ID || len(a.readCerts()) != 0 {
+		t.Error("rollback did not restore the first config", r.Running)
+	}
+	f, _ := os.OpenFile(a.ctl.Config, os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString("# edit\n")
+	f.Close()
+	if _, err := a.apply(two, false); err == nil {
+		t.Error("overwrote an outside edit without asking")
+	}
+	two.Cfg += "#"
+	if _, err := a.apply(two, true); err == nil {
+		t.Error("accepted a damaged bundle")
+	}
+}
+
+func TestCertsOnlyGoWhereNeeded(t *testing.T) {
+	s, _ := openStore(t.TempDir())
+	for _, n := range []string{"*.a.com", "b.com", "unused.com"} {
+		pem, _ := selfSigned([]string{n}, 10)
+		if _, err := saveUploaded(s.path("certs"), string(pem), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := defaultState()
+	st.Groups = append(st.Groups, newGroup("office", "Office"))
+	pool := Pool{Servers: []Server{srv("127.0.0.1", 1)}}
+	st.Sites = []Site{
+		{ID: "a", Name: "a", Groups: []string{"main"}, Domains: []string{"x.a.com"}, TLS: "cert", Pool: pool},
+		{ID: "b", Name: "b", Groups: []string{"office"}, Domains: []string{"b.com"}, TLS: "cert", Pool: pool},
+	}
+	if err := st.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := s.certsFor(st, "main")
+	o, _ := s.certsFor(st, "office")
+	if len(m) != 1 || m["wildcard-a-com"] == "" || len(o) != 1 || o["b-com"] == "" {
+		t.Error(len(m), len(o))
+	}
+	for _, c := range []struct {
+		n, d string
+		ok   bool
+	}{{"*.a.com", "x.a.com", true}, {"*.a.com", "a.com", false}, {"*.a.com", "x.y.a.com", false}, {"*.a.com", "*.a.com", true}, {"a.com", "*.a.com", false}, {"*.com", "*.com.com", false}} {
+		if covers(c.n, c.d) != c.ok {
+			t.Error(c)
+		}
+	}
+}
