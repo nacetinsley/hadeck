@@ -10,3 +10,5 @@ func (c *Control) superviseReload() error {
 }
 func (c *Control) stopSupervised() {}
 func (c *Control) superviseStop()  {}
+
+func restartSelf() error { return errors.New("restarting is not available on Windows") }

@@ -173,6 +173,8 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   ok(s.health.names.filter(h => h.machine === "a1").every(h => h.status === "up"), "servers sharing a name, or named only in /etc/hosts, stay up", s.health.names);
 
   for (const [n, why] of [["refused", "connection refused"], ["silent", /^(no reply|no route to host)$/], ["nameless", "its name can't be looked up"], ["plain", "HTTPS connection to it failed"], ["failing", "health check page returned 500"]]) {
+    // Right after a reload HAProxy hasn't finished its first check yet.
+    s = await until(n + " down", async () => { const s = await state(); return s.health[n]?.every(h => h.status === "down") && s; }) || await state();
     const got = s.health[n].map(h => h.status + " " + h.detail);
     ok(s.health[n].every(h => h.status === "down" && (why.test ? why.test(h.detail) : why === h.detail)), "says why a server is down: " + n, got);
   }

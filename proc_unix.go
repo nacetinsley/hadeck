@@ -11,6 +11,12 @@ import (
 	"time"
 )
 
+// restartSelf becomes the program now installed, keeping the same process so
+// service managers don't notice.
+func restartSelf() error {
+	return syscall.Exec(binPath, append([]string{binPath}, os.Args[1:]...), os.Environ())
+}
+
 // startSupervised keeps HAProxy running as a child of hadeck, for containers
 // and other places without a service manager.
 func (c *Control) startSupervised() error {

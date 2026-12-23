@@ -195,12 +195,21 @@ func newID() string { return strconv.FormatInt(time.Now().UnixNano(), 10) }
 // responses.
 type Secrets struct {
 	Cloudflare string `json:"cloudflare"`
+	GitHub     string `json:"github"`
 }
 
 func (s *Store) secrets() Secrets {
 	var x Secrets
 	readJSON(s.path("secrets.json"), &x)
 	return x
+}
+
+func (s *Store) editSecrets(fn func(*Secrets)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	x := s.secrets()
+	fn(&x)
+	return writeJSON(s.path("secrets.json"), x)
 }
 
 // ---- admin password ----

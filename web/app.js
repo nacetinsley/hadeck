@@ -84,11 +84,11 @@ async function start() {
       s.setup && input(m, "again", "Repeat the password", { type: "password", required: true, autocomplete: "new-password" }),
       slot, h("div", 0, h("button.primary", 0, s.setup ? "Set password" : "Sign in")))));
 }
-const tabs = [["websites", "Websites"], ["locations", "Locations"], ["certificates", "Certificates"], ["history", "History"], ["settings", "Settings"]];
+const tabs = [["websites", "Websites"], ["locations", "Locations"], ["certificates", "Certificates"], ["history", "History"], ["updates", "Updates"], ["settings", "Settings"]];
 function shell() {
   $("app").replaceChildren(
     h("header", 0, h("div.bar", 0, h("a.brand", { href: "#/websites" }, h("img", { src: "icon.svg", alt: "" }), "hadeck"),
-      h("nav", { id: "nav" }, tabs.map(([k, t]) => h("a", { href: "#/" + k, "data-tab": k }, t))),
+      h("nav", { id: "nav" }, tabs.map(([k, t]) => h("a", { href: "#/" + k, "data-tab": k }, t, k === "updates" && h("span.badge", { id: "badge", hidden: true }, "New")))),
       h("button.link", { onclick: async () => { await api("POST", "logout"); S = null; start(); } }, "Sign out"))),
     h("main", { id: "main" }), h("div", { id: "bar" }));
   drawBar();
@@ -98,6 +98,7 @@ function shell() {
 let barKey = "";
 function drawBar() {
   if (!$("bar")) { barKey = ""; return; }
+  $("badge").hidden = !S.latest;
   const on = Object.entries(S.groups), pend = on.filter(([, g]) => g.pending).map(([id]) => groupName(id));
   const busy = on.filter(([, g]) => g.rollout?.active), page = location.hash.startsWith("#/review");
   const key = JSON.stringify([pend, busy.map(([id, g]) => [id, g.rollout.step]), page, S.canDiscard]);
@@ -414,6 +415,72 @@ pages.history = async main => {
   main.replaceChildren(h("h1", 0, "History"), h("div.panel", 0, !hs.length ? h("div.empty", 0, h("p", 0, "Each time you apply changes, the version is saved here."))
     : h("ul.list", 0, hs.map(v => h("li", 0, h("div", 0, h("h3", 0, when(v.time)), h("p.small.muted", 0, v.note ? v.note + ". " : "", "Applied to " + list(v.groups.map(groupName)) + " with " + plural(v.sites, "website"))),
       h("button", { onclick: () => confirmThen("Go back to this version?", "It replaces your current draft, including changes you haven't applied. Nothing goes live until you review and apply it.", "Load this version", async () => { await api("POST", `history/${v.id}/restore`); await refresh(); location.hash = "#/review"; }, false) }, "Load this version"))))));
+};
+
+// ---- updates
+const updateText = { current: ["Up to date", "good"], waiting: ["Waiting its turn", "muted"], updating: ["Updating", "warn"], outdated: ["Can be updated", "warn"], offline: ["Not connected", "muted"], manual: ["Needs updating by hand", "warn"], failed: ["Not updated", "bad"] };
+// After the controller restarts as a new version, load that version's page.
+async function awaitRestart(from) {
+  for (const end = Date.now() + 150000; Date.now() < end;) {
+    await new Promise(r => setTimeout(r, 1000));
+    const u = await fetch("/api/updates").then(r => r.ok ? r.json() : null).catch(() => null);
+    if (u?.version && u.version !== from) return location.reload();
+    if (u?.failed) throw new Refused(u.failed);
+  }
+  throw new Refused("The controller hasn't come back as the new version. Reload this page, and check its log if it doesn't answer.");
+}
+pages.updates = async main => {
+  let u = await api("GET", "updates"), busy = false;
+  const top = h("section.panel.pad"), box = h("div.panel"), slot = h("div"), s1 = h("div"), s2 = h("div"), gh = { repo: u.repo, token: "" };
+  const newer = (a, b) => { const x = a.split("."), y = b.split("."); for (let i = 0; i < 3; i++) if (+x[i] !== +y[i]) return +x[i] > +y[i]; return false; };
+  const load = async () => { u = await api("GET", "updates"); draw(); };
+  const install = async (btn, version, download) => {
+    busy = true; const label = btn.textContent;
+    try {
+      await act(btn, slot, async () => {
+        if (download) { btn.textContent = "Downloading"; await api("POST", "updates/download"); }
+        btn.textContent = "Installing";
+        const r = await api("POST", "updates/install");
+        if (r.restart) { btn.textContent = "Restarting the controller"; await awaitRestart(u.version); }
+      });
+    } finally { busy = false; btn.textContent = label; await load().catch(() => {}); }
+  };
+  const draw = live(top, () => u, () => {
+    // An uploaded file wins if it's at least as new as GitHub's.
+    const file = u.have && u.have !== u.version && !(u.latest && newer(u.latest, u.have)) ? u.have : "";
+    const next = file && (newer(file, u.version) || !/^\d/.test(u.version)) ? file : u.latest && (newer(u.latest, u.version) || !/^\d/.test(u.version)) ? u.latest : "";
+    const older = !next && file ? file : "";
+    return [h("div", 0, h("h2", 0, next ? "Version " + next + " is available" : "hadeck " + u.version), h("p.muted", 0, next ? "This controller runs version " + u.version + "." : u.latest || u.have ? "This is the newest version hadeck knows of." : "Save a GitHub token or add a release file below to find new versions.")),
+      u.failed && h("div.note.error", 0, h("p", 0, u.failed)),
+      (next || older) && u.blocker && h("div.note", 0, h("p", 0, "The controller can't update itself because " + u.blocker + ". With Docker, build or pull the new image and recreate the container. Machines can still be updated from here afterwards.")),
+      ...(next && !u.blocker ? [h("p", 0, "The controller restarts first, which takes a few seconds. Machines then update one at a time. Websites stay up throughout."),
+        h("div", 0, h("button.primary", { onclick: e => install(e.target, next, next !== u.have) }, "Update everything to " + next))] : []),
+      older && !u.blocker && h("div", 0, h("button", { onclick: e => { const b = e.target; confirmThen("Go back to version " + older + "?", "The controller and all machines change to this older version.", "Install " + older, async () => { closeDialog(); install(b, older, false); }); } }, "Go back to version " + older))];
+  });
+  const machines = live(box, () => u.machines, () => {
+    const behind = u.machines.some(m => m.state === "outdated" || m.state === "failed");
+    return [h("div.titled.head", 0, h("h2", 0, "Machines"), behind && h("button", { onclick: e => act(e.target, slot, async () => { await api("POST", "updates/machines"); await load(); }) }, u.machines.some(m => m.state === "failed") ? "Try again" : "Update machines to " + u.version)),
+      h("ul.list", 0, u.machines.length ? u.machines.map(m => { const [t, tone] = updateText[m.state]; return h("li", 0,
+        h("div", 0, h("h3", 0, m.name), h("p.small.muted", 0, m.version ? "Version " + m.version : "Version unknown", ", at ", groupName(m.group)), m.error && h("p.small.bad", 0, m.error[0].toUpperCase() + m.error.slice(1)),
+          m.state === "manual" && h("p.small", 0, "Copy the new program there and run it once with: install agent. After that it updates from here. In Docker, use the new image instead.")),
+        h("span." + tone, 0, t)); }) : h("li", 0, h("p.muted", 0, "No machines are connected yet.")))];
+  });
+  const drawAll = () => { draw(); machines(); };
+  const file = h("input", { type: "file", accept: ".gz", "aria-label": "Release file" });
+  main.replaceChildren(h("h1", 0, "Updates"), slot, top, box,
+    h("section.panel.pad", 0, h("h2", 0, "Get updates from GitHub"), h("p", 0, u.token ? "A token is saved. hadeck looks for new versions once a day and never installs them by itself." : "hadeck can look for new versions once a day. A private project needs a token: on GitHub, create a fine-grained token for only this project, with Contents set to read-only."),
+      input(gh, "repo", "Project", { spellcheck: "false" }), input(gh, "token", u.token ? "New token" : "Token", { type: "password", autocomplete: "off", hint: u.token ? "Leave empty to keep the saved one." : "" }), s1,
+      u.checkError ? h("p.bad", 0, "Last check failed: " + u.checkError) : u.latest && h("p.small.muted", 0, "Newest on GitHub: " + u.latest + ", checked " + when(u.checked)),
+      h("div.row", 0, h("button.primary", { onclick: e => act(e.target, s1, async () => { await api("PUT", "updates/github", gh); await refresh(); route(); }) }, "Save and check now"),
+        u.token && h("button.danger", { onclick: () => confirmThen("Remove the GitHub token?", "hadeck stops looking for new versions of a private project.", "Remove token", async () => { await api("PUT", "updates/github", { repo: gh.repo, forget: true }); route(); }) }, "Remove token"))),
+    h("section.panel.pad", 0, h("h2", 0, "Or add a release file"), h("p", 0, "Choose the file named like hadeck-1.2.3.tar.gz. It holds the programs for every system."), file, s2,
+      h("div", 0, h("button", { onclick: e => act(e.target, s2, async () => {
+        const f = file.files[0]; if (!f) throw new Refused("Choose a file first");
+        const r = await fetch("/api/updates/upload", { method: "POST", headers: { "X-Hadeck": "1" }, body: f }).catch(() => { throw new Refused("The upload was interrupted"); }), j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Refused(j.error || "The upload failed");
+        file.value = ""; await load(); drawAll(); toast("Version " + j.version + " is ready to install"); scrollTo(0, 0);
+      }) }, "Add release file"))));
+  return { update: () => { drawAll(); if (!busy) api("GET", "updates").then(x => { u = x; if (top.isConnected && !busy) drawAll(); }).catch(() => {}); } };
 };
 
 // ---- settings

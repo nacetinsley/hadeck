@@ -43,6 +43,9 @@ type link struct {
 	failed   string // config ID that last failed here, so it isn't retried forever
 	failMsg  string
 	failOut  string
+
+	updating  bool
+	updFailed string
 }
 
 type pending struct {
@@ -80,6 +83,8 @@ type Hub struct {
 	waiting  map[string]*pending  // jobs handed out, by job ID
 	rollouts map[string]*Rollout
 	locks    map[string]*sync.Mutex // one change per location at a time
+	updMu    sync.Mutex             // guards updates.json
+	relMu    sync.Mutex             // guards the stored release
 }
 
 type joinToken struct {
@@ -216,6 +221,20 @@ func (h *Hub) agentRoutes() http.Handler {
 		reply(w, nil, err)
 	})
 	as("POST /agent/poll", h.poll)
+	as("POST /agent/program", func(w http.ResponseWriter, r *http.Request, _ string) {
+		var in struct{ OS, Arch string }
+		err := body(r, &in)
+		var b []byte
+		if err == nil {
+			b, _, err = h.programFor(in.OS, in.Arch)
+		}
+		if err != nil {
+			reply(w, nil, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Write(b)
+	})
 	as("POST /agent/result/{job}", func(w http.ResponseWriter, r *http.Request, id string) {
 		var res Result
 		if err := body(r, &res); err != nil {

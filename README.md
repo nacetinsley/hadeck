@@ -12,7 +12,7 @@ It is a single program with no dependencies besides HAProxy 2.4 or newer.
 
 ## Install on a Debian LXC
 
-Build the programs with `./build.sh` (needs only Docker), then copy the one for your machine, usually `dist/hadeck-linux-amd64`. From a Proxmox host:
+Build the programs with `./build.sh 0.2.0` (any version number; needs only Docker), then copy the one for your machine, usually `dist/hadeck-linux-amd64`. From a Proxmox host:
 
     pct push 101 hadeck-linux-amd64 /root/hadeck --perms 755
 
@@ -22,7 +22,20 @@ In the container, as root:
 
 This prints the address and a setup code for choosing the password. In the web interface, go to Locations, choose "Connect a machine", and run the command it shows on each HAProxy machine. The controller's own container can be one of them.
 
-To upgrade, copy the new program over and run `./hadeck install controller` or `./hadeck install agent` again.
+## Updates
+
+The Updates page updates the controller and then every machine, one at a time. HAProxy isn't restarted. A version that can't start, or an agent that can't reach its controller afterwards, is replaced by the previous version automatically, and the remaining machines are left alone.
+
+New versions come from either:
+
+- **GitHub releases.** Save a token on the Updates page if the project is private: a fine-grained token for this project only, with Contents set to read-only. hadeck then checks once a day. It never installs anything by itself.
+- **A release file**, `hadeck-VERSION.tar.gz`, made by `./build.sh VERSION` and added on the Updates page.
+
+To publish a version on GitHub, push a tag. The workflow in `.github/workflows/release.yml` tests, builds and publishes it:
+
+    git tag v0.2.0 && git push origin v0.2.0
+
+Versions before 0.2.0 can't update themselves. Copy the new program over once and run `./hadeck install controller`, and `./hadeck install agent` on each machine. Containers are updated by replacing the image.
 
 ## Other places
 
@@ -46,6 +59,7 @@ What has been tested: see "Testing" below. FreeBSD, macOS and Windows builds com
 ## Good to know
 
 - The controller holds every private key and the Cloudflare token. Back up `/var/lib/hadeck` and protect it.
+- Whoever can publish releases to the GitHub project chooses what the Updates page offers. Checksums catch damaged files, not a compromised GitHub account.
 - Agents do what the controller says, and they run as root to manage HAProxy. Whoever controls the controller controls those machines.
 - hadeck owns `haproxy.cfg` on the machines it manages. An existing file is backed up to `/var/lib/hadeck-agent/backups` and only replaced after you confirm. For anything that isn't a website, use "Extra HAProxy configuration" in a location's settings.
 - There is no failover between machines. Use keepalived or DNS for that.
@@ -55,4 +69,4 @@ What has been tested: see "Testing" below. FreeBSD, macOS and Windows builds com
 
 ## Testing
 
-`test/run.sh` needs Docker and Node. It runs the unit tests against HAProxy 2.6, 3.0 and 3.4, and an end-to-end test with a controller and three machines, including certificates from a local authority. `test/services.sh` tests `hadeck install` on real systemd.
+`test/run.sh` needs Docker and Node. It runs the unit tests against HAProxy 2.6, 3.0 and 3.4, and an end-to-end test with a controller and three machines, including certificates from a local authority. `test/services.sh` tests `hadeck install` and updates, including versions broken on purpose, on real systemd and OpenRC.

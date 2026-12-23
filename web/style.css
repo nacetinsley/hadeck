@@ -22,6 +22,7 @@ a { color: var(--cable); }
 pre { margin: 0; overflow: auto; font: .8125rem/1.55 ui-monospace, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace; tab-size: 4; }
 
 header { background: var(--panel); border-bottom: 1px solid var(--line); }
+.badge { margin-left: .4rem; padding: .05rem .4rem; border-radius: 4px; background: var(--warn-bg); color: var(--warn); font-size: .8125rem; }
 .bar { max-width: 68rem; margin: auto; padding: 0 1.25rem; display: flex; align-items: center; gap: 1.5rem; flex-wrap: wrap; }
 .brand { display: flex; align-items: center; gap: .55rem; font-weight: 600; font-size: 1.125rem; color: inherit; text-decoration: none; padding: .75rem 0; }
 .brand img { width: 26px; height: 26px; }

@@ -1,0 +1,21 @@
+# Pushing a tag like v1.2.3 builds that version and publishes it as a release,
+# where the Updates page finds it.
+name: Release
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet . && go test .
+      - run: sh package.sh "${GITHUB_REF_NAME#v}"
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/hadeck-* dist/SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}

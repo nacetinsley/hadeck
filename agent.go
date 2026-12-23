@@ -33,10 +33,12 @@ type Bundle struct {
 
 type Job struct {
 	ID       string            `json:"id"`
-	Kind     string            `json:"kind"` // check, apply, rollback, tokens
+	Kind     string            `json:"kind"` // check, apply, rollback, tokens, update
 	Bundle   Bundle            `json:"bundle"`
 	Takeover bool              `json:"takeover"`
 	Tokens   map[string]string `json:"tokens"`
+	Version  string            `json:"version"`
+	SHA256   string            `json:"sha256"`
 }
 
 type Result struct {
@@ -59,6 +61,9 @@ type Report struct {
 	DiskCfg  string     `json:"diskCfg"`
 	Running  string     `json:"running"` // ID of the config on disk
 	Live     LiveStatus `json:"live"`
+
+	CanUpdate  bool   `json:"canUpdate"`
+	UpdateNote string `json:"updateNote"` // why the last update was undone
 }
 
 type credentials struct {
@@ -75,6 +80,7 @@ type Agent struct {
 	ctl      *Control
 	acmeAddr string
 	cred     credentials
+	shared   bool       // runs inside the controller's process
 	mu       sync.Mutex // one change at a time
 
 	tokMu  sync.Mutex
@@ -201,11 +207,21 @@ func (a *Agent) run(acmeListen string) error {
 		go http.Serve(ln, http.HandlerFunc(a.serveToken))
 	}
 	cl := pinnedClient(a.cred.Fingerprint)
+	proved := func() {}
+	if !a.shared {
+		// An agent that can't reach its controller could never be fixed from
+		// there, so reaching it is what a new version has to prove.
+		proved = guardUpdate(a.dir, patience(agentPatience))
+	}
+	var once sync.Once
 	go func() {
 		for {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			a.cred.call(ctx, cl, "/agent/status", a.report(), nil)
+			_, err := a.cred.call(ctx, cl, "/agent/status", a.report(), nil)
 			cancel()
+			if err == nil {
+				once.Do(proved)
+			}
 			time.Sleep(5 * time.Second)
 		}
 	}()
@@ -247,6 +263,9 @@ func (a *Agent) run(acmeListen string) error {
 			}
 			time.Sleep(2 * time.Second)
 		}
+		if job.Kind == "update" && res.OK {
+			return restartSelf()
+		}
 	}
 }
 
@@ -266,6 +285,10 @@ func (a *Agent) report() Report {
 	host, _ := os.Hostname()
 	r := Report{Hostname: host, Version: version, OS: runtime.GOOS, Arch: runtime.GOARCH, Mode: a.ctl.Mode,
 		CanCheck: a.ctl.canCheck(), Config: a.ctl.Config, Env: a.ctl.env(a.path("certs"), a.acmeAddr), Live: a.ctl.status()}
+	r.CanUpdate = !a.shared && updateBlocker() == ""
+	if b, err := os.ReadFile(failPath(a.dir)); err == nil && !a.shared {
+		r.UpdateNote = string(b)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	kind, cur := a.diskState()
@@ -338,6 +361,12 @@ func (a *Agent) do(j Job) Result {
 		a.tokMu.Lock()
 		a.tokens = j.Tokens
 		a.tokMu.Unlock()
+		return Result{OK: true}
+	case "update":
+		if err := a.update(j); err != nil {
+			return fail(err, "")
+		}
+		log.Printf("agent: updating from %s to %s", version, j.Version)
 		return Result{OK: true}
 	case "check":
 		a.mu.Lock()

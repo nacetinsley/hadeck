@@ -2,8 +2,27 @@
 # Tests "hadeck install" under real systemd and OpenRC, and the Docker image.
 # Controller and agent share one machine, like a single LXC.
 cd "$(dirname "$0")/.."
+set -e
 export MSYS_NO_PATHCONV=1
 W="$(pwd -W 2>/dev/null || pwd)"
+mkdir -p build/svc
+# Releases to update between. 0.4.0 has a controller that can't start; 0.5.0 an
+# agent that starts but never reaches its controller.
+docker run --rm -v "$W:/src:ro" -v "$W/build/svc:/out" -v hadeck-go:/go -v hadeck-cache:/root/.cache golang:1.26-alpine sh -c '
+  export LDFLAGS="-X main.agentPatience=20s"
+  one() {
+    mkdir /s$1 && cp -r /src/*.go /src/go.* /src/web /src/package.sh /s$1 && cd /s$1
+    [ $1 != 0.4.0 ] || sed -i "s/^\tproved := guardUpdate.*/&\n\tlog.Fatal(\"broken on purpose\")/" main.go
+    [ $1 != 0.5.0 ] || sed -i "s/^\tcl := pinnedClient(a.cred.Fingerprint)$/\tcl := pinnedClient(\"broken on purpose\")/" agent.go
+    [ $1 = 0.2.0 ] || [ $1 = 0.3.0 ] || grep -q "broken on purpose" *.go || exit 1
+    OUT=out sh package.sh $1 linux/amd64 >/dev/null || exit 1
+    cp out/hadeck-$1.tar.gz /out/ && cp out/hadeck-linux-amd64 /out/hadeck-$1
+  }
+  rm -f /out/hadeck-0.*
+  one 0.2.0 && for v in 0.3.0 0.4.0 0.5.0; do (one $v) & done; wait
+  for v in 0.2.0 0.3.0 0.4.0 0.5.0; do [ -f /out/hadeck-$v ] || exit 1; done
+  cp /out/hadeck-0.2.0 /out/hadeck'
+set +e
 ctl='
 set -e
 api() { m=$1; p=$2; shift 2; curl -sk -b /tmp/j -c /tmp/j -H "X-Hadeck: 1" -X $m $U/api/$p "$@"; }
@@ -29,13 +48,33 @@ want "machine is connected" "api GET state | grep -q haproxy.cfg"
 site 8443 true
 /b/hadeck install agent > /tmp/out3 2>&1 && /b/hadeck install controller >> /tmp/out3 2>&1 || { cat /tmp/out3; exit 1; }
 want "still connected after upgrading in place" "api POST login -d \"{\\\"password\\\":\\\"longenough1\\\"}\"; sleep 6; api GET state | grep -q \"\\\"state\\\":\\\"current\\\"\""
+info() { api GET updates; }
+# t.test is served by the controller, which restarts, so what counts is that
+# HAProxy itself answers every time (404 for a name it does not know).
+pids() { pidof haproxy | tr " " "\n" | sort | tr "\n" " "; }
+before=$(pids)
+(while [ ! -f /tmp/stop ]; do [ "$(curl -s -m 2 -o /dev/null -w "%{http_code}" -H "Host: other.test" http://127.0.0.1/)" = 404 ] || echo miss; sleep .1; done > /tmp/misses) &
+(while [ ! -f /tmp/stop ]; do curl -s -m 2 -o /dev/null -H "Host: t.test" http://127.0.0.1/ || echo "exit $?"; sleep .2; done > /tmp/slow) &
+up() { api POST updates/upload --data-binary @/b/hadeck-$1.tar.gz | grep -q "$1" || { echo "FAIL upload $1"; exit 1; }; api POST updates/install -d "{}" > /tmp/inst; grep -q restart /tmp/inst || { cat /tmp/inst; exit 1; }; }
+api POST updates/upload -d junk | grep -q "release file" && echo "ok   refuses a file that is not a release"
+up 0.3.0
+want "controller and machine update to 0.3.0, still signed in" "info | grep -q \"\\\"version\\\":\\\"0.3.0\\\",\\\"state\\\":\\\"current\\\"\""
+up 0.4.0
+want "a controller that cannot start is undone" "info | grep -q \"kept failing to start, so version 0.3.0 was put back\""
+want "and machines were left alone" "info | grep -q \"\\\"version\\\":\\\"0.3.0\\\",\\\"state\\\":\\\"current\\\"\""
+up 0.5.0
+want "the next controller version installs" "info | grep -q \"^{.*\\\"have\\\":\\\"0.5.0\\\".*\\\"version\\\":\\\"0.5.0\\\"}\""
+want "an agent that cannot reach its controller is undone" "info | grep -q \"didn.t work properly, so version 0.3.0 was put back\""
+want "and is connected again" "info | grep -q \"\\\"version\\\":\\\"0.3.0\\\",\\\"state\\\":\\\"failed\\\"\""
+touch /tmp/stop; sleep 2; echo "     requests waiting on the restarting controller: $(sort /tmp/slow | uniq -c | tr "\n" " ")"
+[ ! -s /tmp/misses ] && [ "$(pids)" = "$before" ] && echo "ok   HAProxy kept answering through every update and never restarted" || { echo "FAIL website missed $(wc -l < /tmp/misses) requests"; exit 1; }
 hadeck uninstall > /tmp/out4 2>&1
 want "HAProxy keeps serving after uninstall" "curl -s -o /dev/null -w %{http_code} -H \"Host: t.test\" http://127.0.0.1/ | grep -q 50"
 echo "all passed"'
 machine() { # name, image, setup, init
   printf 'FROM %s\nRUN %s\nSTOPSIGNAL SIGRTMIN+3\nCMD ["%s"]\n' "$2" "$3" "$4" | docker build -q -t "hadeck-test:$1" - >/dev/null || return 1
   docker rm -fv "hadeck-svc-$1" >/dev/null 2>&1
-  docker run -d --name "hadeck-svc-$1" --privileged --cgroupns=private --tmpfs /run -v "$W/build:/b:ro" "hadeck-test:$1" >/dev/null || return 1
+  docker run -d --name "hadeck-svc-$1" --privileged --cgroupns=private --tmpfs /run -v "$W/build/svc:/b:ro" "hadeck-test:$1" >/dev/null || return 1
   sleep 4
   docker exec "hadeck-svc-$1" sh -c "$svc" 2>&1
   r=$?
@@ -51,7 +90,8 @@ image() {
 U=https://127.0.0.1:8443
 start "$(cat /data/setup-code)"
 want "machine is connected" "api GET state | grep -q haproxy.cfg"
-site 8443 true' 2>&1; r=$?
+site 8443 true
+api GET updates | grep -q "set up with" && echo "ok   says it cannot update itself in Docker"'  2>&1; r=$?
   if [ $r = 0 ]; then docker restart -t 5 hadeck-svc-img >/dev/null; sleep 3
     docker exec hadeck-svc-img curl -s -H "Host: t.test" http://127.0.0.1/ | grep -q hadeck && echo "ok   serves again after a restart" && echo "all passed" || r=1; fi
   [ $r = 0 ] || docker logs hadeck-svc-img 2>&1 | tail -20

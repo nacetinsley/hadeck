@@ -25,7 +25,7 @@ type WebServer struct {
 	hub      *Hub
 	secure   bool
 	mu       sync.Mutex
-	sessions map[string]time.Time
+	sessions map[string]time.Time // by hash of the cookie
 	fails    map[string]*loginFails
 	hashMu   sync.Mutex // one password hash at a time
 }
@@ -74,7 +74,7 @@ func (s *WebServer) routes() http.Handler {
 	open("POST /api/logout", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		if c, err := r.Cookie("hadeck"); err == nil {
 			s.mu.Lock()
-			delete(s.sessions, c.Value)
+			delete(s.sessions, hashKey(c.Value))
 			s.mu.Unlock()
 		}
 		http.SetCookie(w, &http.Cookie{Name: "hadeck", Path: "/", MaxAge: -1})
@@ -128,9 +128,7 @@ func (s *WebServer) routes() http.Handler {
 				return nil, bad("That token works but can't see any domains. Give it Zone: Read and DNS: Edit for the domains you need.")
 			}
 		}
-		x := s.hub.store.secrets()
-		x.Cloudflare = in.Token
-		return map[string]any{"zones": zones}, writeJSON(s.hub.store.path("secrets.json"), x)
+		return map[string]any{"zones": zones}, s.hub.store.editSecrets(func(x *Secrets) { x.Cloudflare = in.Token })
 	})
 
 	auth("POST /api/groups", func(r *http.Request) (any, error) {
@@ -370,6 +368,7 @@ func (s *WebServer) routes() http.Handler {
 		s.hub.acme.retry(r.PathValue("id"))
 		return nil, nil
 	})
+	s.updateRoutes(auth)
 	return s.guard(mux)
 }
 
@@ -426,11 +425,18 @@ func (s *WebServer) state(*http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	latest := s.hub.updateState().Latest
+	if r := s.hub.release(); r != nil && (latest == "" || newer(r.Version, latest)) {
+		latest = r.Version
+	}
+	if !newer(latest, version) {
+		latest = ""
+	}
 	return map[string]any{
 		"state": st, "groups": groups, "machines": s.hub.machineStatus(), "health": s.hub.health(),
 		"certs": listCerts(s.hub.store.path("certs")), "acme": s.hub.acme.snapshot(),
 		"cloudflare": s.hub.store.secrets().Cloudflare != "", "agentPort": s.hub.agentPort,
-		"canDiscard": len(s.hub.store.historyIDs()) > 0, "version": version,
+		"canDiscard": len(s.hub.store.historyIDs()) > 0, "version": version, "latest": latest,
 	}, nil
 }
 
@@ -451,7 +457,11 @@ func (s *WebServer) guard(next http.Handler) http.Handler {
 				return
 			}
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+		limit := int64(4 << 20)
+		if r.URL.Path == "/api/updates/upload" && s.authed(r) {
+			limit = maxRelease
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		next.ServeHTTP(w, r)
 	})
 }
@@ -494,12 +504,12 @@ func (s *WebServer) authed(r *http.Request) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	exp, ok := s.sessions[c.Value]
+	exp, ok := s.sessions[hashKey(c.Value)]
 	if !ok || time.Now().After(exp) {
-		delete(s.sessions, c.Value)
+		delete(s.sessions, hashKey(c.Value))
 		return false
 	}
-	s.sessions[c.Value] = time.Now().Add(sessionLife)
+	s.sessions[hashKey(c.Value)] = time.Now().Add(sessionLife)
 	return true
 }
 
@@ -511,7 +521,7 @@ func (s *WebServer) startSession(w http.ResponseWriter) {
 			delete(s.sessions, k)
 		}
 	}
-	s.sessions[id] = time.Now().Add(sessionLife)
+	s.sessions[hashKey(id)] = time.Now().Add(sessionLife)
 	s.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: "hadeck", Value: id, Path: "/", HttpOnly: true,
 		Secure: s.secure, SameSite: http.SameSiteStrictMode})

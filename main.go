@@ -195,6 +195,7 @@ func controller(o options) {
 	hub := openHub(o)
 	st := hub.store
 	log.Printf("hadeck %s controller, data in %s", version, o.data)
+	proved := guardUpdate(o.data, patience(controllerPatience))
 
 	// This certificate's fingerprint is inside every join token, so it must
 	// stay the same for the life of the controller.
@@ -226,6 +227,7 @@ func controller(o options) {
 	log.Printf("agents connect on %s", o.agentListen)
 	go hub.loop()
 	go hub.acme.loop()
+	go hub.updateLoop()
 
 	var local *Agent
 	if o.withAgent {
@@ -235,6 +237,7 @@ func controller(o options) {
 			ao.config = filepath.Join(ao.data, "haproxy.cfg")
 		}
 		local = newAgent(ao)
+		local.shared = true
 		if _, err := os.Stat(local.path("agent.json")); err != nil {
 			if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() {
 				host = "127.0.0.1"
@@ -258,6 +261,7 @@ func controller(o options) {
 		log.Printf("setup code for choosing the admin password: %s", code)
 	}
 	s := &WebServer{hub: hub, secure: !o.http, sessions: map[string]time.Time{}, fails: map[string]*loginFails{}}
+	s.loadSessions()
 	srv := &http.Server{Addr: o.listen, Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout: 2 * time.Minute, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}, ErrorLog: quiet}
 	go func() {
@@ -272,6 +276,7 @@ func controller(o options) {
 		log.Printf("web interface on https://%s", o.listen)
 		log.Fatal(srv.ListenAndServeTLS(pem, pem))
 	}()
+	time.AfterFunc(5*time.Second, proved) // both ports are open and nothing has failed
 	waitForStop()
 	if local != nil {
 		local.ctl.stopSupervised()

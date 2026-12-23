@@ -1,6 +1,15 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strings"
@@ -239,6 +248,82 @@ func TestCertsOnlyGoWhereNeeded(t *testing.T) {
 		ok   bool
 	}{{"*.a.com", "x.a.com", true}, {"*.a.com", "a.com", false}, {"*.a.com", "x.y.a.com", false}, {"*.a.com", "*.a.com", true}, {"a.com", "*.a.com", false}, {"*.com", "*.com.com", false}} {
 		if covers(c.n, c.d) != c.ok {
+			t.Error(c)
+		}
+	}
+}
+
+func releaseFile(ver, name, content, sum string) []byte {
+	if sum == "" {
+		s := sha256.Sum256([]byte(content))
+		sum = hex.EncodeToString(s[:])
+	}
+	var b bytes.Buffer
+	gz := gzip.NewWriter(&b)
+	w := tar.NewWriter(gz)
+	for _, f := range [][2]string{{"VERSION", ver + "\n"}, {"SHA256SUMS", sum + "  " + name + "\n"}, {name, content}} {
+		w.WriteHeader(&tar.Header{Name: f[0], Mode: 0o644, Size: int64(len(f[1])), Typeflag: tar.TypeReg})
+		w.Write([]byte(f[1]))
+	}
+	w.Close()
+	gz.Close()
+	return b.Bytes()
+}
+
+func TestReleases(t *testing.T) {
+	s, _ := openStore(t.TempDir())
+	h, _ := newHub(s)
+	good := releaseFile("1.10.0", "hadeck-linux-amd64", "x", "")
+	for name, b := range map[string][]byte{
+		"junk":         []byte("junk"),
+		"cut short":    good[:len(good)/2],
+		"bad checksum": releaseFile("1.0.0", "hadeck-linux-amd64", "x", strings.Repeat("0", 64)),
+		"bad version":  releaseFile("latest", "hadeck-linux-amd64", "x", ""),
+		"path escape":  releaseFile("1.0.0", "../hadeck-linux-amd64", "x", ""),
+	} {
+		if _, err := h.storeRelease(bytes.NewReader(b)); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	if h.release() != nil {
+		t.Error("a refused release was kept")
+	}
+
+	auth := ""
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		switch r.URL.Path {
+		case "/repos/" + defaultRepo + "/releases/latest":
+			if auth != "Bearer tok" {
+				w.WriteHeader(404)
+				return
+			}
+			fmt.Fprintf(w, `{"tag_name":"v1.10.0","assets":[{"name":"SHA256SUMS","url":"x"},{"name":"hadeck-1.10.0.tar.gz","url":"%s/file"}]}`, srv.URL)
+		case "/file":
+			w.Write(good)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("HADECK_GITHUB_API", srv.URL)
+	ctx := context.Background()
+	h.checkGitHub(ctx)
+	if u := h.updateState(); !strings.Contains(u.Error, "needs a token") {
+		t.Error(u.Error)
+	}
+	s.editSecrets(func(x *Secrets) { x.GitHub = "tok" })
+	h.checkGitHub(ctx)
+	if u := h.updateState(); u.Error != "" || u.Latest != "1.10.0" {
+		t.Error(u)
+	}
+	if err := h.downloadLatest(ctx); err != nil || h.release().Version != "1.10.0" {
+		t.Error(err)
+	}
+	for _, c := range []struct {
+		a, b string
+		ok   bool
+	}{{"1.10.0", "1.9.9", true}, {"1.0.0", "1.0.0", false}, {"0.9.0", "1.0.0", false}, {"2.0.0", "dev", false}, {"", "1.0.0", false}} {
+		if newer(c.a, c.b) != c.ok {
 			t.Error(c)
 		}
 	}
