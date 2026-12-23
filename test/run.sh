@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 export MSYS_NO_PATHCONV=1
 W="$(pwd -W 2>/dev/null || pwd)"
 mkdir -p build
+node --check --input-type=module < web/app.js
 docker run --rm -v "$W:/src" -v hadeck-go:/go -v hadeck-cache:/root/.cache -w /src golang:1.26-alpine sh -c '
   test -z "$(gofmt -l *.go)" && go vet . && export CGO_ENABLED=0 && go test -c -o build/hadeck.test . && go build -o build/hadeck .'
 deb='apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq haproxy ca-certificates curl'

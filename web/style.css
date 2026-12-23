@@ -31,7 +31,9 @@ nav a { padding: .9rem .7rem; color: var(--muted); text-decoration: none; border
 nav a:hover { color: var(--ink); }
 nav a[aria-current] { color: var(--ink); border-color: var(--cable); }
 main { max-width: 68rem; margin: auto; padding: 1.75rem 1.25rem 8rem; display: grid; gap: 1.25rem; }
+main:not(.gate) { padding-bottom: 2rem; }
 main > * { min-width: 0; }
+footer { max-width: 68rem; margin: auto; padding: 0 1.25rem 8rem; }
 .head { display: flex; align-items: center; gap: .75rem 1rem; flex-wrap: wrap; }
 .head > :first-child { flex: 1; }
 
@@ -118,3 +120,4 @@ dialog::backdrop { background: rgb(10 25 38 / .5); }
   .server { grid-template-columns: 1fr 6.5rem; }
   nav a { padding-block: .5rem; }
 }
+.gate footer { margin: 0; padding: 0; }

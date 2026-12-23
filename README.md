@@ -12,7 +12,7 @@ It is a single program with no dependencies besides HAProxy 2.4 or newer.
 
 ## Install on a Debian LXC
 
-Build the programs with `./build.sh 0.2.0` (any version number; needs only Docker), then copy the one for your machine, usually `dist/hadeck-linux-amd64`. From a Proxmox host:
+Download the program for your machine from the [latest release](https://github.com/nacetinsley/hadeck/releases/latest), usually `hadeck-linux-amd64`. Or build it with `./build.sh 0.2.0` (any version number), which needs only Docker and puts it in `dist/`. From a Proxmox host:
 
     pct push 101 hadeck-linux-amd64 /root/hadeck --perms 755
 
@@ -28,7 +28,7 @@ The Updates page updates the controller and then every machine, one at a time. H
 
 New versions come from either:
 
-- **GitHub releases.** Save a token on the Updates page if the project is private: a fine-grained token for this project only, with Contents set to read-only. hadeck then checks once a day. It never installs anything by itself.
+- **GitHub releases.** Choose "Save and check now" on the Updates page once, and hadeck checks every day from then on. It never installs anything by itself. If you use a private fork, enter its name and a fine-grained token for that project only, with Contents set to read-only.
 - **A release file**, `hadeck-VERSION.tar.gz`, made by `./build.sh VERSION` and added on the Updates page.
 
 To publish a version on GitHub, push a tag. The workflow in `.github/workflows/release.yml` tests, builds and publishes it:
@@ -70,3 +70,9 @@ What has been tested: see "Testing" below. FreeBSD, macOS and Windows builds com
 ## Testing
 
 `test/run.sh` needs Docker and Node. It runs the unit tests against HAProxy 2.6, 3.0 and 3.4, and an end-to-end test with a controller and three machines, including certificates from a local authority. `test/services.sh` tests `hadeck install` and updates, including versions broken on purpose, on real systemd and OpenRC.
+
+## License
+
+hadeck is available under the [MIT license](LICENSE). Its programs contain code from the Go project, under the license in [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES). hadeck doesn't include HAProxy, which has its own license, but a Docker image built from the `Dockerfile` does.
+
+HAProxy® is a registered trademark of HAProxy Technologies SAS, which is not affiliated with hadeck and does not endorse it.

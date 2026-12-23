@@ -16,6 +16,6 @@ jobs:
           go-version-file: go.mod
       - run: go vet . && go test .
       - run: sh package.sh "${GITHUB_REF_NAME#v}"
-      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/hadeck-* dist/SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/hadeck-* dist/SHA256SUMS dist/LICENSE dist/THIRD-PARTY-LICENSES
         env:
           GH_TOKEN: ${{ github.token }}

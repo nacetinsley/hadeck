@@ -596,9 +596,8 @@ func (h *Hub) updateMachines() {
 func (h *Hub) updateLoop() {
 	for {
 		h.updateMachines()
-		// Without a token there is nothing to see in a private project, so
-		// nothing is sent to GitHub until one is saved or a check is asked for.
-		if h.store.secrets().GitHub != "" && time.Since(h.updateState().Checked) > 24*time.Hour {
+		// Nothing is sent to GitHub until someone asks for a first check.
+		if t := h.updateState().Checked; !t.IsZero() && time.Since(t) > 24*time.Hour {
 			h.checkGitHub(context.Background())
 		}
 		time.Sleep(3 * time.Second)

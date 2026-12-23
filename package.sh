@@ -15,5 +15,6 @@ done
 cd "$out"
 echo "$v" > VERSION
 sha256sum hadeck-* > SHA256SUMS
-tar -czf "../.release.tmp" VERSION SHA256SUMS hadeck-* && mv ../.release.tmp "hadeck-$v.tar.gz"
+cp ../LICENSE ../THIRD-PARTY-LICENSES .
+tar -czf "../.release.tmp" VERSION SHA256SUMS LICENSE THIRD-PARTY-LICENSES hadeck-* && mv ../.release.tmp "hadeck-$v.tar.gz"
 ls -l

@@ -4,6 +4,7 @@ package main
 import (
 	"crypto/sha256"
 	"crypto/tls"
+	_ "embed"
 	"encoding/hex"
 	"flag"
 	"fmt"
@@ -21,6 +22,12 @@ import (
 
 var version = "dev"
 
+//go:embed LICENSE
+var license string
+
+//go:embed THIRD-PARTY-LICENSES
+var thirdParty string
+
 const usage = `hadeck %s: run many websites across many HAProxy machines
 
   hadeck controller              run the web interface that manages everything
@@ -32,6 +39,7 @@ const usage = `hadeck %s: run many websites across many HAProxy machines
   hadeck uninstall               remove hadeck's services; keeps data and HAProxy
   hadeck reset-password          forget the password and print a new setup code
   hadeck version
+  hadeck licenses                show the licenses of hadeck and what it contains
 
 Run "hadeck controller -h" or "hadeck agent -h" for options. Each option can
 also be set as an environment variable, for example HADECK_LISTEN=:9000.
@@ -175,6 +183,8 @@ func main() {
 			log.Fatal(err)
 		}
 		fmt.Println("Open the web interface and choose a new password with this setup code:", code)
+	case "licenses":
+		fmt.Printf("%s\n%s", license, thirdParty)
 	case "version":
 		fmt.Println("hadeck", version, runtime.GOOS+"/"+runtime.GOARCH)
 	default:

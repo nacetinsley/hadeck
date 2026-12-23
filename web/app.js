@@ -82,15 +82,17 @@ async function start() {
       s.setup && input(m, "code", "Setup code", { autocomplete: "off", required: true, autofocus: true }),
       input(m, "password", s.setup ? "Choose a password" : "Password", { type: "password", required: true, autofocus: !s.setup, minlength: s.setup ? "10" : null, autocomplete: s.setup ? "new-password" : "current-password", hint: s.setup && "At least 10 characters" }),
       s.setup && input(m, "again", "Repeat the password", { type: "password", required: true, autocomplete: "new-password" }),
-      slot, h("div", 0, h("button.primary", 0, s.setup ? "Set password" : "Sign in")))));
+      slot, h("div", 0, h("button.primary", 0, s.setup ? "Set password" : "Sign in"))), footer()));
 }
+// HAProxy's trademark policy asks for this on every page that uses the name.
+const footer = () => h("footer.small.muted", 0, "HAProxy\u00ae is a registered trademark of HAProxy Technologies SAS, which is not affiliated with hadeck and does not endorse it.");
 const tabs = [["websites", "Websites"], ["locations", "Locations"], ["certificates", "Certificates"], ["history", "History"], ["updates", "Updates"], ["settings", "Settings"]];
 function shell() {
   $("app").replaceChildren(
     h("header", 0, h("div.bar", 0, h("a.brand", { href: "#/websites" }, h("img", { src: "icon.svg", alt: "" }), "hadeck"),
       h("nav", { id: "nav" }, tabs.map(([k, t]) => h("a", { href: "#/" + k, "data-tab": k }, t, k === "updates" && h("span.badge", { id: "badge", hidden: true }, "New")))),
       h("button.link", { onclick: async () => { await api("POST", "logout"); S = null; start(); } }, "Sign out"))),
-    h("main", { id: "main" }), h("div", { id: "bar" }));
+    h("main", { id: "main" }), footer(), h("div", { id: "bar" }));
   drawBar();
 }
 
@@ -450,7 +452,7 @@ pages.updates = async main => {
     const file = u.have && u.have !== u.version && !(u.latest && newer(u.latest, u.have)) ? u.have : "";
     const next = file && (newer(file, u.version) || !/^\d/.test(u.version)) ? file : u.latest && (newer(u.latest, u.version) || !/^\d/.test(u.version)) ? u.latest : "";
     const older = !next && file ? file : "";
-    return [h("div", 0, h("h2", 0, next ? "Version " + next + " is available" : "hadeck " + u.version), h("p.muted", 0, next ? "This controller runs version " + u.version + "." : u.latest || u.have ? "This is the newest version hadeck knows of." : "Save a GitHub token or add a release file below to find new versions.")),
+    return [h("div", 0, h("h2", 0, next ? "Version " + next + " is available" : "hadeck " + u.version), h("p.muted", 0, next ? "This controller runs version " + u.version + "." : u.latest || u.have ? "This is the newest version hadeck knows of." : "Check GitHub or add a release file below to find new versions.")),
       u.failed && h("div.note.error", 0, h("p", 0, u.failed)),
       (next || older) && u.blocker && h("div.note", 0, h("p", 0, "The controller can't update itself because " + u.blocker + ". With Docker, build or pull the new image and recreate the container. Machines can still be updated from here afterwards.")),
       ...(next && !u.blocker ? [h("p", 0, "The controller restarts first, which takes a few seconds. Machines then update one at a time. Websites stay up throughout."),
@@ -468,7 +470,7 @@ pages.updates = async main => {
   const drawAll = () => { draw(); machines(); };
   const file = h("input", { type: "file", accept: ".gz", "aria-label": "Release file" });
   main.replaceChildren(h("h1", 0, "Updates"), slot, top, box,
-    h("section.panel.pad", 0, h("h2", 0, "Get updates from GitHub"), h("p", 0, u.token ? "A token is saved. hadeck looks for new versions once a day and never installs them by itself." : "hadeck can look for new versions once a day. A private project needs a token: on GitHub, create a fine-grained token for only this project, with Contents set to read-only."),
+    h("section.panel.pad", 0, h("h2", 0, "Get updates from GitHub"), h("p", 0, u.token ? "A token is saved. hadeck looks for new versions once a day and never installs them by itself." : "After the first check, hadeck looks for new versions once a day. It never installs them by itself. A token is only needed for a private project: on GitHub, create a fine-grained one for only that project, with Contents set to read-only."),
       input(gh, "repo", "Project", { spellcheck: "false" }), input(gh, "token", u.token ? "New token" : "Token", { type: "password", autocomplete: "off", hint: u.token ? "Leave empty to keep the saved one." : "" }), s1,
       u.checkError ? h("p.bad", 0, "Last check failed: " + u.checkError) : u.latest && h("p.small.muted", 0, "Newest on GitHub: " + u.latest + ", checked " + when(u.checked)),
       h("div.row", 0, h("button.primary", { onclick: e => act(e.target, s1, async () => { await api("PUT", "updates/github", gh); await refresh(); route(); }) }, "Save and check now"),
