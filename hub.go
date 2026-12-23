@@ -857,11 +857,11 @@ func (h *Hub) health() map[string][]ServerHealth {
 					case strings.HasPrefix(v.Status, "UP") || v.Status == "no check":
 						e.Status = "up"
 					case strings.HasPrefix(v.Status, "DOWN"):
-						e.Status = "down"
+						e.Status, e.Detail = "down", v.reason()
 					case strings.HasPrefix(v.Status, "MAINT"):
 						e.Status = "off"
 						if !s.Disabled { // for example, its name doesn't resolve
-							e.Status, e.Detail = "down", "address could not be resolved"
+							e.Status, e.Detail = "down", "its name can't be looked up"
 						}
 					}
 					out[site.ID] = append(out[site.ID], e)

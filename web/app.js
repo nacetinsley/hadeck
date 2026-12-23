@@ -137,7 +137,16 @@ function siteStatus(site) {
   const down = [...new Set(use.filter(x => x.status === "down").map(x => x.server))], n = new Set(use.map(x => x.server)).size;
   if (use.every(x => x.status === "unknown")) return ["idle", "Status unknown", "muted"];
   if (!down.length) return ["up", n === 1 ? "Server up" : "All " + n + " servers up", "good"];
-  return down.length === n ? ["down", n === 1 ? "Server down" : "All servers down", "bad"] : ["part", down.length + " of " + n + " servers down", "bad"];
+  let why = down.map(server => {
+    const seen = use.filter(x => x.server === server), bad = seen.filter(x => x.status === "down");
+    // When only some machines can't reach it, the network is the likelier cause.
+    const some = bad.length < seen.length ? "only from " + list([...new Set(bad.map(x => x.machine))]) : "";
+    return [server, [list([...new Set(bad.map(x => x.detail).filter(Boolean))]), some].filter(Boolean).join(", ")];
+  });
+  if (down.length === n && new Set(why.map(w => w[1])).size === 1) why = [why[0][1]].filter(Boolean);
+  else why = why.slice(0, 3).map(w => w.filter(Boolean).join(", ")).concat(down.length > 3 ? down.length - 3 + " more" : []);
+  const text = down.length < n ? down.length + " of " + n + " servers down" : n === 1 ? "Server down" : "All servers down";
+  return [use.some(x => x.status === "up") ? "part" : "down", text + (why.length ? ": " + why.join("; ") : ""), "bad"];
 }
 const certFor = d => S.certs.some(c => !c.auto && c.domains.some(n => n === d || (n.startsWith("*.") && d.endsWith(n.slice(1)) && !d.slice(0, -n.length + 1).includes("."))));
 function httpsProblem(site) {

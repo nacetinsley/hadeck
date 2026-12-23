@@ -96,6 +96,9 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   await api("POST", "/api/sites", site("Both", ["both.test"], ["main", office]));
   await api("POST", "/api/sites", site("Names", ["names.test"], ["main"], { pool: { servers: [srv("helper", 8001), srv("helper", 8002), srv("hosts-only.lan", 8003)] } }));
   const applied = Date.now();
+  const broken = { "Refused": [srv("helper", 7999)], "Silent": [srv("10.255.255.1", 81)], "Nameless": [srv("nosuch.invalid", 80)], "Plain": [{ ...srv("helper", 8001), tls: true }] };
+  for (const [n, servers] of Object.entries(broken)) await api("POST", "/api/sites", site(n, [n.toLowerCase() + ".test"], ["main"], { pool: { servers } }));
+  await api("POST", "/api/sites", site("Failing", ["failing.test"], ["main"], { pool: { servers: [srv("helper", 8001)], healthPath: "/fail" } }));
   await api("POST", "/api/sites", site("Moved", ["moved.test"], [office], { kind: "redirect", redirectTo: "https://new.test/", redirectKeep: true, redirectCode: 308 }));
   await api("POST", "/api/sites", site("Down", ["down.test"], [office], { status: "maintenance" }));
   await api("POST", "/api/sites", site("Private", ["private.test"], [office], { allow: ["203.0.113.0/24"] }));
@@ -168,6 +171,11 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   await sleep(Math.max(0, 45000 - (Date.now() - applied)));
   s = await state();
   ok(s.health.names.filter(h => h.machine === "a1").every(h => h.status === "up"), "servers sharing a name, or named only in /etc/hosts, stay up", s.health.names);
+
+  for (const [n, why] of [["refused", "connection refused"], ["silent", /^(no reply|no route to host)$/], ["nameless", "its name can't be looked up"], ["plain", "HTTPS connection to it failed"], ["failing", "health check page returned 500"]]) {
+    const got = s.health[n].map(h => h.status + " " + h.detail);
+    ok(s.health[n].every(h => h.status === "down" && (why.test ? why.test(h.detail) : why === h.detail)), "says why a server is down: " + n, got);
+  }
 
   // ---- outside edits
   d("exec", NET + "-b1", "sh", "-c", "echo '# edit' >> /etc/haproxy/haproxy.cfg");

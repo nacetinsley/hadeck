@@ -181,10 +181,38 @@ func (c *Control) ask(cmd string) (string, error) {
 
 type ServerStatus struct {
 	Status   string `json:"status"`
-	Check    string `json:"check"`
+	Check    string `json:"check"`    // HAProxy's own words
+	Code     string `json:"code"`     // for example L4CON
+	HTTPCode int    `json:"httpCode"` // answer to an HTTP health check
 	Sessions int    `json:"sessions"`
 	Requests int    `json:"requests"`
 	Since    int    `json:"since"`
+}
+
+// reason says in plain words why a health check failed. Agents older than
+// the controller send no code, so their message is passed on as it is.
+func (s ServerStatus) reason() string {
+	switch s.Code {
+	case "L4CON", "SOCKERR":
+		m := strings.ToLower(s.Check)
+		for _, known := range []string{"connection refused", "no route to host", "network is unreachable", "connection reset"} {
+			if strings.Contains(m, known) {
+				return known
+			}
+		}
+		return "can't connect"
+	case "L4TOUT":
+		return "no reply"
+	case "L6TOUT", "L6RSP":
+		return "HTTPS connection to it failed"
+	case "L7TOUT":
+		return "health check page took too long"
+	case "L7STS":
+		return fmt.Sprintf("health check page returned %d", s.HTTPCode)
+	case "L7RSP":
+		return "health check page gave an invalid answer"
+	}
+	return s.Check
 }
 
 type LiveStatus struct {
@@ -252,6 +280,7 @@ func (c *Control) status() LiveStatus {
 			check = get("check_desc")
 		}
 		ls.Backends[be][sv] = ServerStatus{Status: get("status"), Check: check,
+			Code: strings.TrimPrefix(get("check_status"), "* "), HTTPCode: num("check_code"),
 			Sessions: num("scur"), Requests: num("stot"), Since: num("lastchg")}
 	}
 	return ls
