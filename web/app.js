@@ -86,7 +86,7 @@ async function start() {
 }
 // HAProxy's trademark policy asks for this on every page that uses the name.
 const footer = () => h("footer.small.muted", 0, "HAProxy\u00ae is a registered trademark of HAProxy Technologies SAS, which is not affiliated with hadeck and does not endorse it.");
-const tabs = [["websites", "Websites"], ["locations", "Locations"], ["certificates", "Certificates"], ["history", "History"], ["updates", "Updates"], ["settings", "Settings"]];
+const tabs = [["websites", "Websites"], ["services", "Services"], ["locations", "Locations"], ["certificates", "Certificates"], ["history", "History"], ["updates", "Updates"], ["settings", "Settings"]];
 function shell() {
   $("app").replaceChildren(
     h("header", 0, h("div.bar", 0, h("a.brand", { href: "#/websites" }, h("img", { src: "icon.svg", alt: "" }), "hadeck"),
@@ -109,7 +109,7 @@ function drawBar() {
   $("bar").replaceChildren(...(page || !(pend.length || busy.length) ? [] : [h("div.apply", 0, h("div.bar", 0,
     busy.length ? h("p", 0, "Updating " + list(busy.map(([id]) => groupName(id))) + ". ", busy[0][1].rollout.step)
       : h("p", 0, "You have changes for " + list(pend) + " that aren't live yet."),
-    !busy.length && S.canDiscard && h("button", { onclick: () => confirmThen("Discard your changes?", "Websites, locations and settings go back to how they were last applied. Live websites aren't affected.", "Discard changes", async () => { await api("POST", "discard"); route(); }) }, "Discard changes"),
+    !busy.length && S.canDiscard && h("button", { onclick: () => confirmThen("Discard your changes?", "Websites, services, locations and settings go back to how they were last applied. Live websites aren't affected.", "Discard changes", async () => { await api("POST", "discard"); route(); }) }, "Discard changes"),
     h("a.button.primary", { href: "#/review" }, busy.length ? "Show progress" : "Review changes")))]));
 }
 
@@ -118,7 +118,7 @@ const pages = {};
 async function route() {
   if (!S || !$("main")) return;
   let [, page, arg] = location.hash.split("/"); if (!pages[page]) page = "websites";
-  const tab = { website: "websites", location: "locations", review: "" }[page] ?? page;
+  const tab = { website: "websites", service: "services", location: "locations", review: "" }[page] ?? page;
   for (const a of $("nav").children) a.dataset.tab === tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
   if ($("dialog").open) closeDialog();
   view = null;
@@ -185,25 +185,27 @@ pages.websites = main => {
   return v;
 };
 
+const groupsPicker = s => h("fieldset", 0, h("legend", 0, "Locations"), S.state.groups.map(g => h("label.check", 0, h("input", { type: "checkbox", checked: s.groups.includes(g.id), onchange: e => s.groups = e.target.checked ? [...s.groups, g.id] : s.groups.filter(x => x !== g.id) }), g.name)));
 const newServer = () => ({ address: "", port: 80, tls: false, tlsVerify: false, weight: 100, backup: false, disabled: false });
 const newPool = () => ({ servers: [newServer()], balance: "roundrobin", sticky: false, healthPath: "", hostHeader: "", customLines: "" });
-function serversEditor(pool) {
+// tcp: for a service, where HTTPS and a usual port mean nothing.
+function serversEditor(pool, tcp) {
   const box = h("fieldset");
   const draw = () => box.replaceChildren(h("legend", 0, "Servers"), ...pool.servers.map((s, i) => {
-    const port = h("input", { type: "number", min: "1", max: "65535", "aria-label": "Port", value: String(s.port), oninput: e => s.port = Number(e.target.value) });
+    const port = h("input", { type: "number", min: "1", max: "65535", "aria-label": "Port", required: true, placeholder: tcp ? "Port" : null, value: String(s.port || ""), oninput: e => s.port = Number(e.target.value) });
     const open = s.open || s.backup || s.disabled || s.weight !== 100;
-    return h("div.server", 0,
-      h("input", { placeholder: "192.168.1.20 or nas.lan", "aria-label": "Server address", spellcheck: "false", value: s.address, required: true, oninput: e => s.address = e.target.value,
+    return h("div.server" + (tcp ? ".tcp" : ""), 0,
+      h("input", { placeholder: tcp ? "192.168.1.30 or db.lan" : "192.168.1.20 or nas.lan", "aria-label": "Server address", spellcheck: "false", value: s.address, required: true, oninput: e => s.address = e.target.value,
         onchange: e => { const m = e.target.value.trim().match(/^(https?:\/\/)?(\[[^\]]+\]|[^:/\s]+)(?::(\d+))?\/?$/); if (!m || !(m[1] || m[3])) return; s.address = m[2]; if (m[1]) s.tls = m[1] === "https://"; s.port = Number(m[3] || (s.tls ? 443 : 80)); draw(); } }),
       port,
-      h("label.check", 0, h("input", { type: "checkbox", checked: s.tls, onchange: e => { s.tls = e.target.checked; draw(); } }), "HTTPS"),
+      !tcp && h("label.check", 0, h("input", { type: "checkbox", checked: s.tls, onchange: e => { s.tls = e.target.checked; draw(); } }), "HTTPS"),
       h("div.row", 0, h("button.link", { type: "button", onclick: () => { s.open = !open; draw(); } }, open ? "Less" : "More"),
         pool.servers.length > 1 && h("button.link.danger", { type: "button", "aria-label": "Remove server " + (s.address || i + 1), onclick: () => { pool.servers.splice(i, 1); draw(); } }, "Remove")),
       (open || s.tls) && h("div.more", 0,
         s.tls && check(s, "tlsVerify", "Verify its certificate"),
         open && check(s, "backup", "Only use if the others are down"), open && check(s, "disabled", "Paused"),
         open && pool.servers.length > 1 && h("label.row", 0, "Weight", h("input", { type: "number", min: "1", max: "256", value: String(s.weight), oninput: e => s.weight = Number(e.target.value) }))));
-  }), h("div", 0, h("button", { type: "button", onclick: () => { pool.servers.push(newServer()); draw(); box.querySelectorAll(".server > input:first-child")[pool.servers.length - 1].focus(); } }, "Add server")));
+  }), h("div", 0, h("button", { type: "button", onclick: () => { pool.servers.push({ ...newServer(), ...(tcp && { port: pool.servers[0]?.port }) }); draw(); box.querySelectorAll(".server > input:first-child")[pool.servers.length - 1].focus(); } }, "Add server")));
   draw(); return box;
 }
 function usersEditor(s) {
@@ -229,8 +231,9 @@ function limitEditor(s) {
     s.limitRequests > 0 && h("p.small.muted", 0, "One page can take dozens of requests. Visitors over the limit see “Too many requests” until they slow down. People who share an internet connection count as one visitor, and each machine counts separately. If a proxy or CDN is in front, add it to Trusted proxies in the location's settings, or everyone counts as one visitor.")].filter(Boolean));
   draw(); return box;
 }
+const balanceSelect = pool => select(pool, "balance", "With several servers", [["roundrobin", "Take turns"], ["leastconn", "Send to the least busy"], ["source", "Keep each visitor address on one server"], ["first", "Fill the first server, then the next"]]);
 const poolOptions = pool => [
-  select(pool, "balance", "With several servers", [["roundrobin", "Take turns"], ["leastconn", "Send to the least busy"], ["source", "Keep each visitor address on one server"], ["first", "Fill the first server, then the next"]]),
+  balanceSelect(pool),
   check(pool, "sticky", "Keep each visitor on the same server", { hint: "Uses a cookie. Needed by apps that store sign-ins on one server." }),
   input(pool, "healthPath", "Health check page", { placeholder: "/health", hint: "Leave empty to only check that the port answers." }),
   input(pool, "hostHeader", "Host name to send", { hint: "Leave empty to pass on the domain the visitor used." }),
@@ -264,7 +267,6 @@ pages.website = (main, id) => {
     !isNew && a?.error && s.tls.startsWith("acme") && h("div.note.error", 0, h("p", 0, "The last attempt failed: " + a.error), h("div", 0, h("button", { type: "button", onclick: e => act(e.target, slot, async () => { await api("POST", "acme/" + s.id); toast("Trying again"); }) }, "Try again now"))),
     s.tls !== "off" && check(s, "redirectHttps", "Send HTTP visitors to HTTPS", { onchange: () => users?.draw() }),
     s.tls !== "off" && check(s, "hsts", "Tell browsers to always use HTTPS", { hint: "Browsers remember this for a year, so turn it on once HTTPS works." })].filter(Boolean)); };
-  const groups = () => h("fieldset", 0, h("legend", 0, "Locations"), S.state.groups.map(g => h("label.check", 0, h("input", { type: "checkbox", checked: s.groups.includes(g.id), onchange: e => s.groups = e.target.checked ? [...s.groups, g.id] : s.groups.filter(x => x !== g.id) }), g.name)));
   const save = e => { e.preventDefault(); act(e.submitter, slot, async () => {
     const body = structuredClone(s); if (!body.name.trim()) body.name = body.domains[0] || "";
     if (body.kind === "redirect") { body.pool = { ...newPool(), servers: [] }; body.paths = []; }
@@ -275,12 +277,58 @@ pages.website = (main, id) => {
     h("section.panel.pad", 0,
       area(s, "domains", "Domains", { placeholder: "example.com\nwww.example.com", required: true, hint: "One per line. *.example.com matches every name directly or further below it." }),
       input(s, "name", "Name", { hint: "Optional. Shown in this interface only." }),
-      S.state.groups.length > 1 && groups(),
+      S.state.groups.length > 1 && groupsPicker(s),
       select(s, "status", "Status", [["live", "Live"], ["maintenance", "Show a maintenance page"], ["off", "Turned off"]])),
     h("section.panel.pad", 0, dest), h("section.panel.pad", 0, secure), h("section.panel.pad", 0, protect),
     h("section.panel.pad", 0, h("details", 0, h("summary", 0, "More options"), h("div.form", 0, poolOptions(s.pool)))),
     slot, h("div.row", 0, h("button.primary", 0, "Save website"), h("a.button", { href: "#/websites" }, "Cancel"),
       !isNew && h("button.danger", { type: "button", onclick: () => confirmThen("Delete " + src.name + "?", "It stays live until you apply the change.", "Delete website", async () => { await api("DELETE", "sites/" + id); location.hash = "#/websites"; }) }, "Delete website"))));
+};
+
+// ---- services
+pages.services = main => {
+  const box = h("div.panel");
+  main.replaceChildren(h("div.head", 0, h("h1", 0, "Services"), h("a.button.primary", { href: "#/service/new" }, "Add service")), box);
+  return { update: live(box, () => [S.state, S.health], () => {
+    const all = [...S.state.services].sort((a, b) => a.name.localeCompare(b.name));
+    if (!all.length) return h("div.empty", 0, h("h2", 0, "No services yet"),
+      h("p", 0, "A service passes a TCP port on to your servers. Use it for things that aren't websites, such as databases, mail or SSH."),
+      h("a.button.primary", { href: "#/service/new" }, "Add service"));
+    return h("ul.sites", 0, all.map(s => {
+      const [lead, text, tone] = siteStatus({ status: s.status, id: "tcp/" + s.id });
+      return h("li", 0, h("a.site", { href: "#/service/" + s.id },
+        h("div", 0, h("div.domain", 0, s.name), h("div.small.muted", 0, "Port " + s.port + (S.state.groups.length > 1 ? " at " + list(s.groups.map(groupName)) : ""))),
+        h("div.lead." + lead, { "aria-hidden": "true" }),
+        h("div.to", 0, h("div", 0, s.pool.servers.map(x => x.address + ":" + x.port).join(", ")), h("div.small", 0, h("span." + tone, 0, text)))));
+    }));
+  }) };
+};
+pages.service = (main, id) => {
+  const isNew = id === "new", src = S.state.services.find(s => s.id === id);
+  if (!isNew && !src) { main.replaceChildren(h("p", 0, "That service no longer exists."), h("a", { href: "#/services" }, "All services")); return; }
+  const s = isNew ? { name: "", status: "live", groups: [S.state.groups[0].id], port: "", allow: [], idle: 3600, sendProxy: false, pool: { ...newPool(), servers: [{ ...newServer(), port: "" }] } } : structuredClone(src);
+  const slot = h("div"), who = h("div");
+  const drawWho = () => who.replaceChildren(...(s.allow.length ? [] : [h("div.note", 0, h("p", 0, "Anyone who can reach these machines can connect. For a database or anything else private, list who may."))]));
+  const allow = area(s, "allow", "Only allow these addresses", { placeholder: "192.168.0.0/16", hint: "One address or range per line. Leave empty to allow everyone." });
+  allow.addEventListener("input", drawWho); drawWho();
+  const save = e => { e.preventDefault(); act(e.submitter, slot, async () => {
+    await api(isNew ? "POST" : "PUT", "services" + (isNew ? "" : "/" + id), s); await refresh(); toast("Saved. It goes live when you apply."); location.hash = "#/services";
+  }); };
+  main.replaceChildren(h("h1", 0, isNew ? "Add service" : src.name), h("form.form", { onsubmit: save },
+    h("section.panel.pad", 0,
+      input(s, "name", "Name", { placeholder: "Database", required: true, maxlength: "80" }),
+      input(s, "port", "Port to connect to", { type: "number", min: "1", max: "65535", placeholder: "5432", required: true, hint: "TCP only. Open it in the firewall, and in Docker add it to the container's ports." }),
+      S.state.groups.length > 1 && groupsPicker(s),
+      select(s, "status", "Status", [["live", "Live"], ["off", "Turned off"]])),
+    h("section.panel.pad", 0, serversEditor(s.pool, true), h("p.small.muted", 0, "Connections are passed on unchanged, including any encryption.")),
+    h("section.panel.pad", 0, h("h2", 0, "Who can connect"), allow, who),
+    h("section.panel.pad", 0, h("details", 0, h("summary", 0, "More options"), h("div.form", 0,
+      balanceSelect(s.pool),
+      input(s, "idle", "Close quiet connections after", { type: "number", min: "1", max: "604800", required: true, hint: "Seconds. Raise it if connections that sit unused get cut off." }),
+      check(s, "sendProxy", "Tell the servers each visitor's address", { hint: "Uses the PROXY protocol. Every server must be set up to expect it, or all connections fail." }),
+      area(s.pool, "customLines", "Extra HAProxy directives", { code: true, hint: "Added to this service's section." })))),
+    slot, h("div.row", 0, h("button.primary", 0, "Save service"), h("a.button", { href: "#/services" }, "Cancel"),
+      !isNew && h("button.danger", { type: "button", onclick: () => confirmThen("Delete " + src.name + "?", "It stays live until you apply the change.", "Delete service", async () => { await api("DELETE", "services/" + id); location.hash = "#/services"; }) }, "Delete service"))));
 };
 
 // ---- locations
@@ -291,10 +339,10 @@ const machineText = m => ({
 pages.locations = main => {
   const box = h("div.form");
   main.replaceChildren(h("div.head", 0, h("h1", 0, "Locations"), h("button.primary", { onclick: addMachine }, "Connect a machine"), h("button", { onclick: addLocation }, "Add location")), box);
-  return { update: live(box, () => [S.state.groups, S.state.sites.map(s => s.groups), S.groups, S.machines], () => S.state.groups.map(g => {
-    const ms = S.machines.filter(m => m.group === g.id), n = S.state.sites.filter(s => s.groups.includes(g.id)).length, r = S.groups[g.id].rollout;
+  return { update: live(box, () => [S.state.groups, S.state.sites.map(s => s.groups), S.state.services.map(s => s.groups), S.groups, S.machines], () => S.state.groups.map(g => {
+    const ms = S.machines.filter(m => m.group === g.id), n = S.state.sites.filter(s => s.groups.includes(g.id)).length, svc = S.state.services.filter(s => s.groups.includes(g.id)).length, r = S.groups[g.id].rollout;
     return h("section.panel", 0,
-      h("div.titled.head", 0, h("div", 0, h("h2", 0, g.name), h("p.small.muted", 0, plural(n, "website") + ", " + plural(ms.length, "machine"))), h("a.button", { href: "#/location/" + g.id }, "Location settings")),
+      h("div.titled.head", 0, h("div", 0, h("h2", 0, g.name), h("p.small.muted", 0, list([plural(n, "website"), svc && plural(svc, "service"), plural(ms.length, "machine")].filter(Boolean)))), h("a.button", { href: "#/location/" + g.id }, "Location settings")),
       r?.error && !r.active && S.groups[g.id].pending && h("div.titled", 0, errorNote({ message: "The last update failed. " + r.error, output: r.output })),
       h("ul.list", 0, ms.length ? ms.map(machineRow) : h("li", 0, h("p.muted", 0, "No machines yet. Connect one to start serving websites here."))));
   })) };
@@ -342,9 +390,9 @@ pages.location = (main, id) => {
       area(g, "trustedProxies", "Trusted proxies", { placeholder: "10.0.0.0/8", hint: "Addresses of proxies or CDNs in front of these machines, one per line. Visitor addresses they report are believed." })),
     h("section.panel.pad", 0, h("div.two", 0, n("httpPort", "HTTP port"), n("httpsPort", "HTTPS port"), n("connectTimeout", "Connect timeout", "Seconds"), n("serverTimeout", "Response timeout", "Seconds"), n("tunnelTimeout", "WebSocket timeout", "Seconds"), n("maxConn", "Maximum connections")),
       check(g, "ipv6", "Also listen on IPv6", { hint: "The machines need IPv6 turned on." })),
-    h("section.panel.pad", 0, area(g, "extraSections", "Extra HAProxy configuration", { code: true, rows: "7", placeholder: "listen database\n    mode tcp\n    bind :5432\n    server db 192.168.1.30:5432", hint: "Whole sections, added to the end of the file. Use this for anything that isn't a website." })),
+    h("section.panel.pad", 0, area(g, "extraSections", "Extra HAProxy configuration", { code: true, rows: "7", placeholder: "listen stats\n    bind :9000\n    stats enable\n    stats uri /\n    stats auth admin:choose-a-password", hint: "Whole sections, added to the end of the file. Use this for anything the forms don't cover." })),
     slot, h("div.row", 0, h("button.primary", 0, "Save location"), h("a.button", { href: "#/locations" }, "Cancel"),
-      S.state.groups.length > 1 && h("button.danger", { type: "button", onclick: () => confirmThen("Delete " + src.name + "?", "It must have no machines and no websites.", "Delete location", async () => { await api("DELETE", "groups/" + id); location.hash = "#/locations"; }) }, "Delete location"))));
+      S.state.groups.length > 1 && h("button.danger", { type: "button", onclick: () => confirmThen("Delete " + src.name + "?", "It must have no machines, websites or services.", "Delete location", async () => { await api("DELETE", "groups/" + id); location.hash = "#/locations"; }) }, "Delete location"))));
 };
 
 // ---- review and apply
@@ -440,7 +488,7 @@ pages.certificates = main => {
 pages.history = async main => {
   const hs = await api("GET", "history");
   main.replaceChildren(h("h1", 0, "History"), h("div.panel", 0, !hs.length ? h("div.empty", 0, h("p", 0, "Each time you apply changes, the version is saved here."))
-    : h("ul.list", 0, hs.map(v => h("li", 0, h("div", 0, h("h3", 0, when(v.time)), h("p.small.muted", 0, v.note ? v.note + ". " : "", "Applied to " + list(v.groups.map(groupName)) + " with " + plural(v.sites, "website"))),
+    : h("ul.list", 0, hs.map(v => h("li", 0, h("div", 0, h("h3", 0, when(v.time)), h("p.small.muted", 0, v.note ? v.note + ". " : "", "Applied to " + list(v.groups.map(groupName)) + " with " + plural(v.sites, "website") + (v.services ? " and " + plural(v.services, "service") : ""))),
       h("button", { onclick: () => confirmThen("Go back to this version?", "It replaces your current draft, including changes you haven't applied. Nothing goes live until you review and apply it.", "Load this version", async () => { await api("POST", `history/${v.id}/restore`); await refresh(); location.hash = "#/review"; }, false) }, "Load this version"))))));
 };
 
@@ -527,7 +575,7 @@ pages.settings = main => {
         S.cloudflare && h("button.danger", { onclick: () => confirmThen("Remove the Cloudflare token?", "Certificates checked through DNS can't be renewed without it.", "Remove token", async () => { await api("PUT", "cloudflare", { token: "" }); await refresh(); route(); }) }, "Remove token"))),
     h("section.panel.pad", 0, h("h2", 0, "Password"), input(pw, "current", "Current password", { type: "password", autocomplete: "current-password" }), input(pw, "password", "New password", { type: "password", autocomplete: "new-password", hint: "At least 10 characters. Signs out everyone else." }), s3,
       h("div", 0, h("button.primary", { onclick: e => act(e.target, s3, async () => { await api("POST", "password", pw); await route(); toast("Password changed"); }) }, "Change password"))),
-    h("section.panel.pad", 0, h("h2", 0, "Copy your setup"), h("p", 0, "Saves websites, locations and settings to a file. Certificates, machines and tokens aren't included; for a full backup, copy hadeck's data directory."),
+    h("section.panel.pad", 0, h("h2", 0, "Copy your setup"), h("p", 0, "Saves websites, services, locations and settings to a file. Certificates, machines and tokens aren't included; for a full backup, copy hadeck's data directory."),
       h("div", 0, h("button", { onclick: () => { const u = URL.createObjectURL(new Blob([JSON.stringify(S.state, null, 2)], { type: "application/json" })); h("a", { href: u, download: "hadeck-setup.json" }).click(); setTimeout(() => URL.revokeObjectURL(u), 1000); } }, "Save to a file")),
       h("label.field", 0, h("span", 0, "Load from a file"), file), s4,
       h("div", 0, h("button", { onclick: e => act(e.target, s4, async () => { const f = file.files[0]; if (!f) throw new Refused("Choose a file first"); let j; try { j = JSON.parse(await f.text()); } catch { throw new Refused("That file isn't a hadeck setup file"); } await api("POST", "import", j); await refresh(); location.hash = "#/review"; }) }, "Load into the draft"))),

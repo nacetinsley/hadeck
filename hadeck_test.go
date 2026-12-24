@@ -37,6 +37,12 @@ func fullState() State {
 	for i := range st.Sites {
 		st.Sites[i].Groups = []string{"main"}
 	}
+	st.Services = []Service{
+		{ID: "db", Name: "Bob's \"db\" # {x}", Groups: []string{"main"}, Port: 5432, Allow: []string{"192.168.0.0/16", "::1"}, Idle: 86400, SendProxy: true,
+			Pool: Pool{Servers: []Server{srv("127.0.0.1", 5433), {Address: "::1", Port: 5434, Backup: true}, {Address: "localhost", Port: 5432, Disabled: true}}, Balance: "leastconn", CustomLines: "option pgsql-check user x"}},
+		{ID: "ssh", Name: "SSH", Groups: []string{"main"}, Port: 2222, Pool: Pool{Servers: []Server{srv("localhost", 22)}}},
+		{ID: "off", Name: "Off", Status: "off", Groups: []string{"main"}, Port: 80, Pool: Pool{Servers: []Server{srv("127.0.0.1", 1)}}},
+	}
 	return st
 }
 
@@ -60,7 +66,7 @@ func TestHAProxyAccepts(t *testing.T) {
 	for i := 0; i < 90; i++ {
 		many.Groups[0].TrustedProxies = append(many.Groups[0].TrustedProxies, "10.0."+string(rune('0'+i/10))+"."+string(rune('0'+i%10)))
 	}
-	for _, name := range []string{"empty", "full", "ipv6", "ports", "many"} {
+	for _, name := range []string{"empty", "full", "ipv6", "ports", "many", "log"} {
 		st := fullState()
 		switch name {
 		case "empty":
@@ -73,12 +79,20 @@ func TestHAProxyAccepts(t *testing.T) {
 			st.Groups[0].HTTPPort, st.Groups[0].HTTPSPort = 8080, 9443
 		case "many":
 			st = many
+		case "log":
+			st.Groups[0].ExtraSections = ""
 		}
 		if err := st.normalize(); err != nil {
 			t.Fatal(name, err)
 		}
 		pem, _ := selfSigned([]string{"*.example.com"}, 10)
-		b := a.bundle(st, map[string]string{"wildcard-example-com": string(pem)})
+		certs := map[string]string{"wildcard-example-com": string(pem)}
+		b := a.bundle(st, certs)
+		if name == "log" {
+			env := a.report().Env
+			env.LogTarget = "127.0.0.1:514 local0"
+			b = bundleFor(&Applied{State: st, Certs: certs}, "main", env)
+		}
 		out, err := a.check(b)
 		if err != nil || strings.Contains(out, "WARNING") {
 			t.Errorf("%s: %v\n%s\n%s", name, err, out, b.Cfg)
@@ -97,6 +111,16 @@ func TestRejectsBadInput(t *testing.T) {
 		"health space":     func(s *State) { s.Sites[0].Pool.HealthPath = "/a b" },
 		"host header":      func(s *State) { s.Sites[0].Pool.HostHeader = "a b" },
 		"allow":            func(s *State) { s.Sites[0].Allow = []string{"1.1.1.1 }"} },
+		"service port":     func(s *State) { s.Services[0].Port = 70000 },
+		"service on web":   func(s *State) { s.Services[0].Port = 443 },
+		"service twice":    func(s *State) { s.Services[1].Port = 5432 },
+		"service in extra": func(s *State) { s.Services[0].Port = 33060 },
+		"service range":    func(s *State) { s.Groups[0].ExtraSections = "listen x\n\tbind :80,[::]:5400-5500 v4v6" },
+		"service name":     func(s *State) { s.Services[0].Name = "x\nglobal" },
+		"service allow":    func(s *State) { s.Services[0].Allow = []string{"1.1.1.1 }"} },
+		"service custom":   func(s *State) { s.Services[0].Pool.CustomLines = "backend x" },
+		"service server":   func(s *State) { s.Services[0].Pool.Servers = nil },
+		"service location": func(s *State) { s.Services[0].Groups = []string{"nope"} },
 		"user name":        func(s *State) { s.Sites[0].Users = []User{{Name: "a b", Password: "longenough"}} },
 		"user twice":       func(s *State) { s.Sites[1].Users = append(s.Sites[1].Users, s.Sites[1].Users[0]) },
 		"no password":      func(s *State) { s.Sites[0].Users = []User{{Name: "a"}} },

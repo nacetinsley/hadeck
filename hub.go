@@ -753,7 +753,7 @@ func (h *Hub) groupStatus(st State) (map[string]GroupStatus, error) {
 		}
 		s := GroupStatus{}
 		if ap == nil {
-			s.Pending = len(st.sitesIn(g.ID)) > 0 || h.groupHasMachines(g.ID)
+			s.Pending = len(st.sitesIn(g.ID)) > 0 || len(st.servicesIn(g.ID)) > 0 || h.groupHasMachines(g.ID)
 		} else {
 			certs, err := h.store.certsFor(st, g.ID)
 			if err != nil {
@@ -862,33 +862,38 @@ func (h *Hub) health() map[string][]ServerHealth {
 		if ap == nil || !live.Running {
 			continue
 		}
+		add := func(key, backend, path string, p Pool) {
+			for i, s := range p.Servers {
+				v, ok := live.Backends[backend][fmt.Sprintf("s%d", i+1)]
+				e := ServerHealth{Group: m.Group, Machine: m.Name, Path: path,
+					Server: fmt.Sprintf("%s:%d", s.Address, s.Port), Status: "unknown", Detail: v.Check}
+				switch {
+				case !ok:
+				case strings.HasPrefix(v.Status, "UP") || v.Status == "no check":
+					e.Status = "up"
+				case strings.HasPrefix(v.Status, "DOWN"):
+					e.Status, e.Detail = "down", v.reason()
+				case strings.HasPrefix(v.Status, "MAINT"):
+					e.Status = "off"
+					if !s.Disabled { // for example, its name doesn't resolve
+						e.Status, e.Detail = "down", "its name can't be looked up"
+					}
+				}
+				out[key] = append(out[key], e)
+			}
+		}
 		for _, site := range ap.State.sitesIn(m.Group) {
 			if site.Status != "live" || site.Kind != "proxy" {
 				continue
 			}
-			add := func(backend, path string, p Pool) {
-				for i, s := range p.Servers {
-					v, ok := live.Backends[backend][fmt.Sprintf("s%d", i+1)]
-					e := ServerHealth{Group: m.Group, Machine: m.Name, Path: path,
-						Server: fmt.Sprintf("%s:%d", s.Address, s.Port), Status: "unknown", Detail: v.Check}
-					switch {
-					case !ok:
-					case strings.HasPrefix(v.Status, "UP") || v.Status == "no check":
-						e.Status = "up"
-					case strings.HasPrefix(v.Status, "DOWN"):
-						e.Status, e.Detail = "down", v.reason()
-					case strings.HasPrefix(v.Status, "MAINT"):
-						e.Status = "off"
-						if !s.Disabled { // for example, its name doesn't resolve
-							e.Status, e.Detail = "down", "its name can't be looked up"
-						}
-					}
-					out[site.ID] = append(out[site.ID], e)
-				}
-			}
-			add(site.ID, "", site.Pool)
+			add(site.ID, site.ID, "", site.Pool)
 			for i, p := range site.Paths {
-				add(fmt.Sprintf("%s__path%d", site.ID, i+1), p.Path, p.Pool)
+				add(site.ID, fmt.Sprintf("%s__path%d", site.ID, i+1), p.Path, p.Pool)
+			}
+		}
+		for _, x := range ap.State.servicesIn(m.Group) {
+			if x.Status == "live" {
+				add("tcp/"+x.ID, "hadeck_tcp_"+x.ID, "", x.Pool)
 			}
 		}
 	}
@@ -937,6 +942,25 @@ func describe(ap *Applied, st State, g Group) []string {
 	}
 	for _, s := range old {
 		out = append(out, "Removes "+s.Domains[0])
+	}
+	oldSvc := map[string]Service{}
+	if ap != nil {
+		for _, s := range ap.State.servicesIn(g.ID) {
+			oldSvc[s.ID] = s
+		}
+	}
+	for _, s := range st.servicesIn(g.ID) {
+		was, ok := oldSvc[s.ID]
+		delete(oldSvc, s.ID)
+		was.Groups = s.Groups
+		if !ok {
+			out = append(out, "Adds service "+s.Name)
+		} else if !reflect.DeepEqual(was, s) {
+			out = append(out, "Changes service "+s.Name)
+		}
+	}
+	for _, s := range oldSvc {
+		out = append(out, "Removes service "+s.Name)
 	}
 	slices.Sort(out)
 	return out

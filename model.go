@@ -13,9 +13,10 @@ import (
 // State is everything the user edits. It is the draft; what each location is
 // actually meant to run is stored separately when it's applied.
 type State struct {
-	Settings Settings `json:"settings"`
-	Groups   []Group  `json:"groups"`
-	Sites    []Site   `json:"sites"`
+	Settings Settings  `json:"settings"`
+	Groups   []Group   `json:"groups"`
+	Sites    []Site    `json:"sites"`
+	Services []Service `json:"services"`
 }
 
 type Settings struct {
@@ -105,7 +106,7 @@ func newGroup(id, name string) Group {
 }
 
 func defaultState() State {
-	return State{Sites: []Site{}, Groups: []Group{newGroup("main", "Main")},
+	return State{Sites: []Site{}, Services: []Service{}, Groups: []Group{newGroup("main", "Main")},
 		Settings: Settings{AcmeDirectory: letsEncrypt}}
 }
 
@@ -278,7 +279,7 @@ func (st *State) normalize() error {
 			return fmt.Errorf("%s sends unknown domains to a website that isn't there any more; change that in the location's settings first", g.Name)
 		}
 	}
-	return nil
+	return st.normalizeServices()
 }
 
 func (g *Group) normalize() error {

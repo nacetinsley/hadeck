@@ -35,7 +35,9 @@ func (c *Control) startSupervised() error {
 				time.Sleep(200 * time.Millisecond) // nothing applied yet
 				continue
 			}
-			cmd := exec.Command(c.Bin, "-W", "-f", c.Config)
+			// -db: a configuration hadeck didn't write may say "daemon", and
+			// HAProxy would slip away and keep its ports after being replaced.
+			cmd := exec.Command(c.Bin, "-W", "-db", "-f", c.Config)
 			cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 			err := cmd.Start()
 			if err == nil {

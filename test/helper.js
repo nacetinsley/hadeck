@@ -3,6 +3,11 @@
 const http = require("http");
 for (const [port, name] of [[8001, "one"], [8002, "two"], [8003, "three"]])
   http.createServer((q, s) => { s.setHeader("content-type", "application/json"); if (q.url === "/fail") s.statusCode = 500; s.end(JSON.stringify({ name, url: q.url, auth: q.headers.authorization, host: q.headers.host, xff: q.headers["x-forwarded-for"], proto: q.headers["x-forwarded-proto"] }) + "\n"); }).listen(port);
+// Says whether a connection began with the PROXY protocol, and for whom.
+require("net").createServer(c => c.on("error", () => {}).once("data", d => {
+  const proxied = d.subarray(0, 12).toString("hex") === "0d0a0d0a000d0a515549540a" && d[13] >> 4;
+  c.end("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + (proxied === 1 ? "for " + d.subarray(16, 20).join(".") : proxied === 2 ? "for " + d.subarray(28, 32).join(".") : "plain"));
+})).listen(8100);
 const recs = {}; let n = 0;
 http.createServer((q, s) => {
   let b = ""; q.on("data", d => b += d).on("end", async () => {

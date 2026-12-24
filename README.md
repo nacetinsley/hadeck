@@ -98,6 +98,18 @@ What has been tested: see "Testing" below. FreeBSD, macOS and Windows builds com
 | 8443 | Web interface | You only. Never the internet. |
 | 8444 | Agents connecting to the controller | Your HAProxy machines |
 | 80, 443 | Websites | Visitors |
+| Any you choose | Services | Whoever uses them |
+
+## Databases and other TCP services
+
+The Services page passes a TCP port on to your servers, for things that aren't websites: databases, mail, SSH and so on. Each service has its own port at the locations you choose. Connections are passed on unchanged, including any encryption.
+
+- **Open the port** in the machine's firewall. In Docker, also add it to the container's `ports`.
+- **List who may connect** if the service is private. Without a list, anyone who can reach the machine can connect to the port.
+- **Check that the servers accept connections from the HAProxy machines.** That's the address they see, unless you turn on "Tell the servers each visitor's address" and set the servers up for the PROXY protocol.
+- **MySQL and MariaDB** can block a machine after many connections that never sign in, which is how servers are checked. Create a database user for the checks and add `option mysql-check user NAME` under "Extra HAProxy directives".
+
+UDP and ranges of ports aren't supported.
 
 ## Protecting a website
 
@@ -115,7 +127,7 @@ If a proxy or CDN such as Cloudflare is in front, list its addresses under "Trus
 - The controller holds every private key and the Cloudflare token. Back up `/var/lib/hadeck` and protect it.
 - Whoever can publish releases to the GitHub project chooses what the Updates page offers. Checksums catch damaged files, not a compromised GitHub account.
 - Agents do what the controller says, and they run as root to manage HAProxy. Whoever controls the controller controls those machines.
-- hadeck owns `haproxy.cfg` on the machines it manages. An existing file is backed up to `/var/lib/hadeck-agent/backups` and only replaced after you confirm. For anything that isn't a website, use "Extra HAProxy configuration" in a location's settings.
+- hadeck owns `haproxy.cfg` on the machines it manages. An existing file is backed up to `/var/lib/hadeck-agent/backups` and only replaced after you confirm. For anything the forms don't cover, use "Extra HAProxy configuration" in a location's settings.
 - There is no failover between machines. Use keepalived or DNS for that.
 - Servers named only in `/etc/hosts` can be dropped after about 20 days without a reload. Use their IP address, or put the name in DNS.
 - On SELinux systems such as Fedora and RHEL, HAProxy may be refused access to `/var/lib/hadeck-agent`. That hasn't been tested.

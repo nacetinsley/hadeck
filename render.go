@@ -58,6 +58,10 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 		}
 	}
 
+	for _, x := range st.servicesIn(groupID) {
+		dns = dns || x.Status == "live" && x.Pool.usesDNS(env)
+	}
+
 	w("global")
 	if env.LogTarget != "" {
 		w("    log %s", env.LogTarget)
@@ -276,6 +280,11 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 			renderPool(w, env, fmt.Sprintf("%s__path%d", site.ID, i+1), site, site.Paths[i].Pool, &site.Paths[i])
 		}
 	}
+	for _, x := range st.servicesIn(groupID) {
+		if x.Status == "live" {
+			renderService(w, env, x, s.IPv6)
+		}
+	}
 	if x := strings.TrimSpace(s.ExtraSections); x != "" {
 		w("")
 		w("# Extra configuration for this location")
@@ -341,26 +350,10 @@ func renderPool(w func(string, ...any), env RenderEnv, name string, site Site, p
 	if p.Sticky {
 		w("    cookie HADECK insert indirect nocache httponly")
 	}
-	for _, l := range strings.Split(p.CustomLines, "\n") {
-		if strings.TrimSpace(l) != "" {
-			w("    %s", strings.TrimSpace(l))
-		}
-	}
+	writeCustom(w, p)
 	w("    default-server check inter 5s fall 3 rise 2")
 	for i, s := range p.Servers {
-		addr, isName := s.Address, false
-		if ip, err := netip.ParseAddr(addr); err != nil {
-			isName = true
-		} else if ip.Is6() {
-			addr = "[" + addr + "]"
-		}
-		line := fmt.Sprintf("    server s%d %s:%d weight %d", i+1, addr, s.Port, s.Weight)
-		if isName {
-			if followsDNS(s.Address, env) {
-				line += " resolvers system resolve-prefer ipv4 resolve-opts allow-dup-ip"
-			}
-			line += " init-addr last,libc,none"
-		}
+		line := serverLine(env, i, s)
 		if s.TLS {
 			// Name to present to, and expect from, the server.
 			sni := "req.hdr(host),field(1,:)"
@@ -368,7 +361,7 @@ func renderPool(w func(string, ...any), env RenderEnv, name string, site Site, p
 			if p.HostHeader != "" {
 				check = strings.Split(p.HostHeader, ":")[0]
 				sni = "str(" + check + ")"
-			} else if isName && s.TLSVerify {
+			} else if s.isName() && s.TLSVerify {
 				check = s.Address
 				sni = "str(" + check + ")"
 			}
@@ -382,14 +375,48 @@ func renderPool(w func(string, ...any), env RenderEnv, name string, site Site, p
 		if p.Sticky {
 			line += fmt.Sprintf(" cookie s%d", i+1)
 		}
-		if s.Backup {
-			line += " backup"
-		}
-		if s.Disabled {
-			line += " disabled"
-		}
-		w("%s", line)
+		w("%s", line+serverState(s))
 	}
+}
+
+func writeCustom(w func(string, ...any), p Pool) {
+	for _, l := range strings.Split(p.CustomLines, "\n") {
+		if strings.TrimSpace(l) != "" {
+			w("    %s", strings.TrimSpace(l))
+		}
+	}
+}
+
+func (s Server) isName() bool {
+	_, err := netip.ParseAddr(s.Address)
+	return err != nil
+}
+
+// serverLine starts a server's line; serverState ends it.
+func serverLine(env RenderEnv, i int, s Server) string {
+	addr := s.Address
+	if ip, err := netip.ParseAddr(addr); err == nil && ip.Is6() {
+		addr = "[" + addr + "]"
+	}
+	line := fmt.Sprintf("    server s%d %s:%d weight %d", i+1, addr, s.Port, s.Weight)
+	if s.isName() {
+		if followsDNS(s.Address, env) {
+			line += " resolvers system resolve-prefer ipv4 resolve-opts allow-dup-ip"
+		}
+		line += " init-addr last,libc,none"
+	}
+	return line
+}
+
+func serverState(s Server) string {
+	line := ""
+	if s.Backup {
+		line += " backup"
+	}
+	if s.Disabled {
+		line += " disabled"
+	}
+	return line
 }
 
 // pathOrder returns path indexes, longest path first, so /api/v2 beats /api.

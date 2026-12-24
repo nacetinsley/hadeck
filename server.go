@@ -177,6 +177,9 @@ func (s *WebServer) routes() http.Handler {
 			if n := len(st.sitesIn(id)); n > 0 {
 				return bad("%d websites still use this location. Move or delete them first.", n)
 			}
+			if n := len(st.servicesIn(id)); n > 0 {
+				return bad("%d services still use this location. Move or delete them first.", n)
+			}
 			st.Groups = slices.DeleteFunc(st.Groups, func(g Group) bool { return g.ID == id })
 			return nil
 		})
@@ -284,6 +287,44 @@ func (s *WebServer) routes() http.Handler {
 		return nil, s.restoreState(in)
 	})
 
+	auth("POST /api/services", func(r *http.Request) (any, error) {
+		var in Service
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		err := s.edit(func(st *State) error {
+			in.ID = freeID(in.Name, func(id string) bool { return findService(st, id) >= 0 })
+			st.Services = append(st.Services, in)
+			return nil
+		})
+		return map[string]string{"id": in.ID}, err
+	})
+	auth("PUT /api/services/{id}", func(r *http.Request) (any, error) {
+		var in Service
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		return nil, s.edit(func(st *State) error {
+			i := findService(st, r.PathValue("id"))
+			if i < 0 {
+				return httpError{404, "That service no longer exists"}
+			}
+			in.ID = st.Services[i].ID
+			st.Services[i] = in
+			return nil
+		})
+	})
+	auth("DELETE /api/services/{id}", func(r *http.Request) (any, error) {
+		return nil, s.edit(func(st *State) error {
+			i := findService(st, r.PathValue("id"))
+			if i < 0 {
+				return httpError{404, "That service no longer exists"}
+			}
+			st.Services = slices.Delete(st.Services, i, i+1)
+			return nil
+		})
+	})
+
 	auth("GET /api/review", func(*http.Request) (any, error) { return s.hub.review() })
 	auth("POST /api/apply", func(r *http.Request) (any, error) {
 		var in struct {
@@ -304,7 +345,7 @@ func (s *WebServer) routes() http.Handler {
 		list := []map[string]any{}
 		for _, id := range s.hub.store.historyIDs() {
 			if h, err := s.hub.store.history(id); err == nil {
-				list = append(list, map[string]any{"id": id, "time": h.Time, "note": h.Note, "groups": h.Groups, "sites": len(h.State.Sites)})
+				list = append(list, map[string]any{"id": id, "time": h.Time, "note": h.Note, "groups": h.Groups, "sites": len(h.State.Sites), "services": len(h.State.Services)})
 			}
 		}
 		return list, nil
@@ -375,6 +416,10 @@ func (s *WebServer) routes() http.Handler {
 	})
 	s.updateRoutes(auth)
 	return s.guard(mux)
+}
+
+func findService(st *State, id string) int {
+	return slices.IndexFunc(st.Services, func(s Service) bool { return s.ID == id })
 }
 
 func findSite(st *State, id string) int {

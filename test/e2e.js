@@ -108,6 +108,12 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   await api("POST", "/api/sites", site("Locked", ["locked.test"], ["main", office], { users: [{ name: "ann", password: pw }, { name: "bob", password: "bobs-password" }] }));
   await api("POST", "/api/sites", site("Limited", ["limited.test"], ["main", office], { limitRequests: 5, limitSeconds: 20, users: [{ name: "ann", password: pw }] }));
   ok(!JSON.stringify(await state()).includes("bobs-password"), "website passwords are only kept as hashes");
+  const svc = (name, port, o = {}) => api("POST", "/api/services", { name, port, groups: ["main", office], pool: { servers: [srv("helper", 8001)] }, ...o });
+  ok((await svc("Echo", 5000))._ === 200 && (await svc("Proxied", 5001, { pool: { servers: [srv("helper", 8100)] }, sendProxy: true, allow: [ip("ctl")] }))._ === 200, "services are saved");
+  await svc("Closed", 5002, { allow: ["203.0.113.0/24"] });
+  await svc("Dead", 5003, { pool: { servers: [srv("helper", 7999)] } });
+  await svc("Resting", 5004, { status: "off" });
+  ok(/already used by Echo/.test((await svc("Dup", 5000)).error) && /used by the websites/.test((await svc("Web", 443)).error), "a port can't be used twice");
   // On an IPv6 socket HAProxy sees IPv4 visitors as IPv6 ones.
   await api("PUT", "/api/groups/" + office, { ...(await state()).state.groups.find(g => g.id === office), ipv6: true });
   ok((await api("POST", "/api/sites", site("Dup", ["both.test"], [office])))._ === 400, "duplicate domain at one location refused");
@@ -140,6 +146,14 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   ok(r.code === 308 && r.h.location === "https://new.test/a?b=c", "redirect website keeps the path", r.h);
   ok((await get(B + 83, "down.test")).code === 503, "maintenance page");
   ok((await get(B + 83, "private.test")).code === 403, "address allowlist");
+  const tcp = (n, port) => spawnSync("docker", ["exec", NET + "-ctl", "curl", "-s", "-m", "5", `http://${n}:${port}/`], { env, encoding: "utf8" });
+  for (const n of ["a1", "a2", "b1"]) {
+    r = tcp(n, 5000).stdout;
+    ok(/"name":"one"/.test(r) && !/xff|proto/.test(r), n + " passes a TCP port on unchanged", r);
+    r = tcp(n, 5001).stdout;
+    ok(r === "for " + ip("ctl"), n + " lets allowed addresses in and reports them to the server", r);
+    ok(tcp(n, 5002).stdout === "" && tcp(n, 5004).status === 7, n + " keeps others out, and doesn't open a service that's off");
+  }
   const basic = (u, p) => ({ headers: { authorization: "Basic " + Buffer.from(u + ":" + p).toString("base64") } });
   for (const [n, p] of [["a1", B + 81], ["a2", B + 82], ["b1", B + 83]]) {
     r = await get(p, "locked.test");
@@ -195,6 +209,12 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   s = await state();
   ok(s.health.names.filter(h => h.machine === "a1").every(h => h.status === "up"), "servers sharing a name, or named only in /etc/hosts, stay up", s.health.names);
 
+  s = await until("service health", async () => { const s = await state(); return s.health["tcp/echo"].length === 3 && s.health["tcp/echo"].every(h => h.status === "up") && s.health["tcp/dead"].every(h => h.status === "down" && h.detail === "connection refused") && s; });
+  ok(!!s, "service health reaches the controller");
+  for (const n of ["a1", "a2", "b1"]) {
+    const masters = d("exec", NET + "-" + n, "sh", "-c", 'for p in /proc/[0-9]*; do grep -q "^Name:.haproxy" $p/status 2>/dev/null && grep "^PPid" $p/status; done; true').split("\n").filter(l => /\t1$/.test(l));
+    ok(!masters.length, n + " left no HAProxy running from the replaced configuration", masters);
+  }
   for (const [n, why] of [["refused", "connection refused"], ["silent", /^(no reply|no route to host)$/], ["nameless", "its name can't be looked up"], ["plain", "HTTPS connection to it failed"], ["failing", "health check page returned 500"]]) {
     // Right after a reload HAProxy hasn't finished its first check yet.
     s = await until(n + " down", async () => { const s = await state(); return s.health[n]?.every(h => h.status === "down") && s; }) || await state();
