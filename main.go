@@ -238,6 +238,7 @@ func controller(o options) {
 	go hub.loop()
 	go hub.acme.loop()
 	go hub.updateLoop()
+	go hub.alerts.loop()
 
 	var local *Agent
 	if o.withAgent {

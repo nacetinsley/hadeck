@@ -73,6 +73,7 @@ type RolloutStep struct {
 type Hub struct {
 	store     *Store
 	acme      *acmeManager
+	alerts    *alerter
 	agentPort string
 	certPrint string // fingerprint of the agent port's certificate
 
@@ -96,6 +97,7 @@ func newHub(s *Store) (*Hub, error) {
 	h := &Hub{store: s, machines: map[string]*Machine{}, links: map[string]*link{}, joins: map[string]joinToken{},
 		waiting: map[string]*pending{}, rollouts: map[string]*Rollout{}, locks: map[string]*sync.Mutex{}}
 	h.acme = newAcme(h)
+	h.alerts = newAlerter(h)
 	var list []*Machine
 	if err := readJSON(s.path("machines.json"), &list); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
@@ -843,32 +845,51 @@ type ServerHealth struct {
 	Server  string `json:"server"`
 	Status  string `json:"status"` // up, down, off, unknown
 	Detail  string `json:"detail"`
+
+	site, machine string // IDs
 }
 
 // health maps each website in service to how every machine sees its servers.
 func (h *Hub) health() map[string][]ServerHealth {
+	out := map[string][]ServerHealth{}
+	for _, e := range h.servers(false) {
+		out[e.site] = append(out[e.site], e)
+	}
+	return out
+}
+
+// servers lists every server as each machine sees it. With all, that includes
+// machines that can't say at the moment.
+func (h *Hub) servers(all bool) []ServerHealth {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	out := map[string][]ServerHealth{}
+	out := []ServerHealth{}
 	applied := map[string]*Applied{}
 	for _, m := range h.sorted() {
-		if !h.online(m.ID) {
+		var live LiveStatus
+		if h.online(m.ID) {
+			live = h.links[m.ID].report.Live
+		}
+		if !live.Running && !all {
 			continue
 		}
 		if _, ok := applied[m.Group]; !ok {
 			applied[m.Group], _ = h.store.applied(m.Group)
 		}
-		ap, live := applied[m.Group], h.links[m.ID].report.Live
-		if ap == nil || !live.Running {
+		ap := applied[m.Group]
+		if ap == nil {
 			continue
 		}
 		add := func(key, backend, path string, p Pool) {
 			for i, s := range p.Servers {
 				v, ok := live.Backends[backend][fmt.Sprintf("s%d", i+1)]
-				e := ServerHealth{Group: m.Group, Machine: m.Name, Path: path,
+				e := ServerHealth{site: key, machine: m.ID, Group: m.Group, Machine: m.Name, Path: path,
 					Server: fmt.Sprintf("%s:%d", s.Address, s.Port), Status: "unknown", Detail: v.Check}
 				switch {
 				case !ok:
+					if s.Disabled {
+						e.Status = "off"
+					}
 				case strings.HasPrefix(v.Status, "UP") || v.Status == "no check":
 					e.Status = "up"
 				case strings.HasPrefix(v.Status, "DOWN"):
@@ -879,7 +900,7 @@ func (h *Hub) health() map[string][]ServerHealth {
 						e.Status, e.Detail = "down", "its name can't be looked up"
 					}
 				}
-				out[key] = append(out[key], e)
+				out = append(out, e)
 			}
 		}
 		for _, site := range ap.State.sitesIn(m.Group) {

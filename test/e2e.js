@@ -56,7 +56,7 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   up("pebble", ["-e", "PEBBLE_VA_NOSLEEP=1", "-e", "PEBBLE_WFE_NONCEREJECT=0", "-v", root + "/test/pebble.json:/p.json:ro", "ghcr.io/letsencrypt/pebble", "-config", "/p.json", "-dnsserver", "challtestsrv:8053"]);
   d("cp", NET + "-pebble:/test/certs/pebble.minica.pem", root + "/build/minica.pem");
   const bin = ["-v", root + "/build:/b:ro"];
-  up("ctl", [...bin, "-p", `127.0.0.1:${B + 400}:8443`, "-e", "HADECK_HTTP=1", "-e", "SSL_CERT_FILE=/b/minica.pem", "-e", "HADECK_CLOUDFLARE_API=http://helper:8009", "hadeck-test:deb13", "/b/hadeck", "controller"]);
+  up("ctl", [...bin, "-p", `127.0.0.1:${B + 400}:8443`, "-e", "HADECK_HTTP=1", "-e", "SSL_CERT_FILE=/b/minica.pem", "-e", "HADECK_CLOUDFLARE_API=http://helper:8009", "-e", "HADECK_ALERT_MINUTE=1s", "hadeck-test:deb13", "/b/hadeck", "controller"]);
   const m = (n, img, a, b) => up(n, [...bin, "-p", `127.0.0.1:${a}:80`, "-p", `127.0.0.1:${b}:443`, "hadeck-test:" + img, "sh", "-c", "while ! [ -f /var/lib/hadeck-agent/agent.json ]; do sleep .2; done; exec /b/hadeck agent"]);
   m("a1", "deb13", B + 81, B + 441); m("a2", "deb12", B + 82, B + 442); m("b1", "alpine", B + 83, B + 443);
 
@@ -173,6 +173,19 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   s = await until("health", async () => { const s = await state(); return s.health.blog?.length === 4 && s.health.blog.every(h => h.status === "up") && s; });
   ok(!!s, "server health reaches the controller");
 
+  // ---- alerts; here a "minute" lasts a second
+  const mails = async (path = "/") => JSON.parse(d("exec", NET + "-ctl", "curl", "-s", "http://helper:8026" + path)).map(m => m.replace(/=\r\n/g, "").replace(/=([0-9A-F]{2})/g, (_, x) => String.fromCharCode(parseInt(x, 16))));
+  const mailed = (what, re) => until(what, async () => (await mails()).find(m => re.test(m)), 60);
+  const alerts = { on: true, server: "helper", port: 8025, security: "none", user: "", from: "hadeck@example.com", to: ["me@example.com"], minutes: 3 };
+  ok((await api("PUT", "/api/alerts", { ...alerts, to: [] }))._ === 400 && (await api("PUT", "/api/alerts", { ...alerts, user: "me", password: "secret" }))._ === 400, "incomplete or unsafe alert settings are refused");
+  ok((await api("POST", "/api/alerts/test", { ...alerts, port: 7999 }))._ === 400, "a test email says when it can't be sent");
+  ok((await api("POST", "/api/alerts/test", alerts))._ === 200 && (await mails()).some(m => /Subject: hadeck: test email/.test(m)), "a test email arrives");
+  ok((await api("PUT", "/api/alerts", { ...alerts, on: false, server: "helper", port: 465, security: "tls", user: "me", password: "mail-secret" }))._ === 200 && (await state()).alerts.hasPassword && !JSON.stringify(await state()).includes("mail-secret"), "the mail password isn't sent back to the browser");
+  ok(/again/.test((await api("PUT", "/api/alerts", { ...alerts, on: false, server: "elsewhere", port: 465, security: "tls", user: "me" })).error), "a saved mail password isn't sent to another server");
+  await api("PUT", "/api/alerts", alerts);
+  r = await mailed("alert about a server", /Refused: server helper:7999 is down/);
+  ok(/Connection refused/.test(r) && /Seen from a1 at [^,]*, a2 at /.test(r) && !/both|blog/i.test(r), "an email says which servers are down and why", r);
+
   // ---- bad changes
   s = await state();
   let blog = s.state.sites.find(x => x.id === "blog");
@@ -202,9 +215,11 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   await api("POST", "/api/sites", site("Late", ["late.test"], ["main"], { pool: { servers: [srv("helper", 8002)] } }));
   r = await apply(["main"]);
   ok(r.error === "" && r.machines.find(m => m.id === id.a2).state === "offline", "apply goes ahead with one machine offline", r);
+  ok(!!await mailed("alert about a machine", /a2 at \S+.* isn't connected/), "an email says that a machine went offline");
   d("start", NET + "-a2");
   ok(!!await until("catch-up", async () => (await get(B + 82, "late.test")).j?.name === "two"), "the machine catches up when it returns");
 
+  ok(!!await mailed("all-clear", /Fixed[^]*a2 at .* is connected again/), "and that it's back");
   await sleep(Math.max(0, 45000 - (Date.now() - applied)));
   s = await state();
   ok(s.health.names.filter(h => h.machine === "a1").every(h => h.status === "up"), "servers sharing a name, or named only in /etc/hosts, stay up", s.health.names);
@@ -224,7 +239,11 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
 
   // ---- outside edits
   d("exec", NET + "-b1", "sh", "-c", "echo '# edit' >> /etc/haproxy/haproxy.cfg");
+  await mails("/mail-down");
   ok(!!await until("edit noticed", async () => (await state()).machines.find(m => m.name === "b1").state === "takeover"), "an edit made on the machine is noticed");
+  ok(!!await until("mail trouble shown", async () => /try later/.test((await state()).alerts.failed)), "settings show that an alert couldn't be sent");
+  await mails("/mail-up");
+  ok(!!await mailed("late alert", /b1 at .* isn't running the latest configuration/), "and it's sent once the mail server works again");
   ok((await api("POST", `/api/machines/${id.b1}/retry`, { takeover: true }))._ === 200, "and can be replaced");
 
   // ---- history, removal, controller outage
@@ -238,9 +257,12 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   ok((await state()).machines.length === 2, "a removed machine stays out");
   d("restart", "-t", "2", NET + "-ctl");
   ok((await get(B + 81, "both.test")).code === 200, "websites work while the controller restarts");
+  const about = async () => (await mails()).filter(m => /New problems[^]*Refused: server/.test(m)).length, before = await about();
   await until("controller", async () => (await api("GET", "/api/session"))._);
   ok((await api("POST", "/api/login", { password: "wrong" }))._ === 403 && (await api("POST", "/api/login", { password: "longenough1" }))._ === 200, "sign-in after restart");
   ok(!!await until("reconnect", async () => (await state()).machines.every(m => m.state === "current")), "agents reconnect by themselves");
+  await sleep(5000);
+  ok(before > 0 && await about() === before, "a restart doesn't repeat alerts", [before, await about()]);
   for (let i = 0; i < 5; i++) await api("POST", "/api/login", { password: "wrong" });
   ok((await api("POST", "/api/login", { password: "longenough1" }))._ === 429, "repeated wrong passwords are locked out");
   }

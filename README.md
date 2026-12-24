@@ -121,10 +121,25 @@ Under "Who can visit" on a website's page:
 
 If a proxy or CDN such as Cloudflare is in front, list its addresses under "Trusted proxies" in the location's settings. Otherwise all visitors share a few addresses, and one limit.
 
+## Email alerts
+
+Under Settings, "Email alerts" sends an email when:
+
+- a server behind a website or service is down
+- a machine isn't connected to the controller, or HAProxy isn't running on it
+- a machine can't take the latest configuration, or its `haproxy.cfg` was changed outside hadeck
+- a certificate couldn't be issued or renewed, or is about to expire
+
+Each problem is reported once, after it has lasted as long as you choose, and again when it's fixed. Problems that start together share an email. Changes to these settings take effect at once, without applying.
+
+Any mail server that accepts a user name and password works. For Cloudflare's, use `smtp.mx.cloudflare.net`, port 465, TLS, the user name `api_token`, and an API token as the password.
+
+The controller sends the emails, so it can't report that it's down itself or has lost its internet connection. Watch its web interface, port 8443, from somewhere else if that matters to you.
+
 ## Good to know
 
 - Website passwords are stored as SHA-512 hashes with few rounds, because HAProxy checks them on every request. Use long ones that aren't used anywhere else.
-- The controller holds every private key and the Cloudflare token. Back up `/var/lib/hadeck` and protect it.
+- The controller holds every private key, the Cloudflare token and the password for email alerts. Back up `/var/lib/hadeck` and protect it.
 - Whoever can publish releases to the GitHub project chooses what the Updates page offers. Checksums catch damaged files, not a compromised GitHub account.
 - Agents do what the controller says, and they run as root to manage HAProxy. Whoever controls the controller controls those machines.
 - hadeck owns `haproxy.cfg` on the machines it manages. An existing file is backed up to `/var/lib/hadeck-agent/backups` and only replaced after you confirm. For anything the forms don't cover, use "Extra HAProxy configuration" in a location's settings.

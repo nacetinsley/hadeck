@@ -560,10 +560,28 @@ pages.updates = async main => {
 
 // ---- settings
 pages.settings = main => {
-  const a = structuredClone(S.state.settings), cf = { token: "" }, pw = { current: "", password: "" }, [s1, s2, s3, s4] = [0, 0, 0, 0].map(() => h("div"));
+  const al = { ...structuredClone(S.alerts), password: "" }, sA = h("div"), a = structuredClone(S.state.settings), cf = { token: "" }, pw = { current: "", password: "" }, [s1, s2, s3, s4] = [0, 0, 0, 0].map(() => h("div"));
   const staging = "https://acme-staging-v02.api.letsencrypt.org/directory", known = ["https://acme-v02.api.letsencrypt.org/directory", staging];
   const file = h("input", { type: "file", accept: ".json", "aria-label": "Backup file" });
+  const ports = { tls: 465, starttls: 587, none: 25 }, mailBox = h("div.form"), failBox = h("div");
+  // The usual port follows the kind of encryption, unless another one was typed.
+  let kind = al.security;
+  const mail = () => { if (al.port === ports[kind]) al.port = ports[al.security]; kind = al.security; mailBox.replaceChildren(
+    h("div.two", 0, input(al, "server", "Mail server", { placeholder: "smtp.example.com", spellcheck: "false" }),
+      input(al, "port", "Port", { type: "number", min: "1", max: "65535" }),
+      select(al, "security", "Encryption", [["tls", "TLS"], ["starttls", "STARTTLS"], ["none", "None"]], { onchange: mail })),
+    h("div.two", 0, input(al, "user", "User name", { autocomplete: "off", spellcheck: "false", hint: "Leave empty if the server doesn't ask for one." }),
+      input(al, "password", al.hasPassword ? "New password" : "Password", { type: "password", autocomplete: "new-password", hint: al.hasPassword ? "Leave empty to keep the saved one." : "" })),
+    input(al, "from", "Send from", { type: "email", placeholder: "hadeck@example.com", hint: "Must be an address the mail server lets you send from." }),
+    area(al, "to", "Send to", { rows: "2", placeholder: "you@example.com", hint: "One address per line" }),
+    select(al, "minutes", "Report a problem after", [...new Set([1, 2, 5, 10, 15, 30, 60, al.minutes])].sort((x, y) => x - y).map(n => [n, plural(n, "minute")]), { hint: "Shorter interruptions, such as restarts, aren't reported." })); };
+  mail();
   main.replaceChildren(h("h1", 0, "Settings"),
+    h("section.panel.pad", 0, h("h2", 0, "Email alerts"),
+      h("p", 0, "Get an email when a server goes down, a machine loses its connection or stops serving, or a certificate can't be renewed, and another when it's fixed."), failBox,
+      check(al, "on", "Send alerts"), mailBox, sA,
+      h("div.row", 0, h("button.primary", { onclick: e => act(e.target, sA, async () => { await api("PUT", "alerts", al); await refresh(); await route(); toast(al.on ? "Alerts are on" : "Saved. Alerts are off."); }) }, "Save alert settings"),
+        h("button", { onclick: e => act(e.target, sA, async () => { await api("POST", "alerts/test", al); toast("Test email sent to " + list(al.to)); }) }, "Send a test email"))),
     h("section.panel.pad", 0, h("h2", 0, "Free certificates"),
       input(a, "acmeEmail", "Contact email", { type: "email", hint: "Optional. The certificate authority may write to it about problems." }),
       select(a, "acmeDirectory", "Certificate authority", [[known[0], "Let's Encrypt"], [staging, "Let's Encrypt staging, for testing"], ...(known.includes(a.acmeDirectory) ? [] : [[a.acmeDirectory, a.acmeDirectory]])]),
@@ -575,11 +593,12 @@ pages.settings = main => {
         S.cloudflare && h("button.danger", { onclick: () => confirmThen("Remove the Cloudflare token?", "Certificates checked through DNS can't be renewed without it.", "Remove token", async () => { await api("PUT", "cloudflare", { token: "" }); await refresh(); route(); }) }, "Remove token"))),
     h("section.panel.pad", 0, h("h2", 0, "Password"), input(pw, "current", "Current password", { type: "password", autocomplete: "current-password" }), input(pw, "password", "New password", { type: "password", autocomplete: "new-password", hint: "At least 10 characters. Signs out everyone else." }), s3,
       h("div", 0, h("button.primary", { onclick: e => act(e.target, s3, async () => { await api("POST", "password", pw); await route(); toast("Password changed"); }) }, "Change password"))),
-    h("section.panel.pad", 0, h("h2", 0, "Copy your setup"), h("p", 0, "Saves websites, services, locations and settings to a file. Certificates, machines and tokens aren't included; for a full backup, copy hadeck's data directory."),
+    h("section.panel.pad", 0, h("h2", 0, "Copy your setup"), h("p", 0, "Saves websites, services, locations and settings to a file. Certificates, machines, alerts and tokens aren't included; for a full backup, copy hadeck's data directory."),
       h("div", 0, h("button", { onclick: () => { const u = URL.createObjectURL(new Blob([JSON.stringify(S.state, null, 2)], { type: "application/json" })); h("a", { href: u, download: "hadeck-setup.json" }).click(); setTimeout(() => URL.revokeObjectURL(u), 1000); } }, "Save to a file")),
       h("label.field", 0, h("span", 0, "Load from a file"), file), s4,
       h("div", 0, h("button", { onclick: e => act(e.target, s4, async () => { const f = file.files[0]; if (!f) throw new Refused("Choose a file first"); let j; try { j = JSON.parse(await f.text()); } catch { throw new Refused("That file isn't a hadeck setup file"); } await api("POST", "import", j); await refresh(); location.hash = "#/review"; }) }, "Load into the draft"))),
     h("p.small.muted", 0, "hadeck " + S.version));
+  return { update: live(failBox, () => S.alerts.failed, () => S.alerts.failed && h("div.note.error", 0, h("p", 0, "The last alert couldn't be sent, and is being tried again: " + S.alerts.failed))) };
 };
 
 start();
