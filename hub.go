@@ -168,7 +168,65 @@ func (h *Hub) editMachine(id string, fn func(*Machine)) error {
 	return h.save()
 }
 
+// moveMachine renames a machine or gives it to another location.
+func (h *Hub) moveMachine(id, name, group string) error {
+	move := func() error { return h.editMachine(id, func(m *Machine) { m.Name, m.Group = name, group }) }
+	h.mu.Lock()
+	m := h.machines[id]
+	moves := m != nil && m.Group != group
+	h.mu.Unlock()
+	if ap, err := h.store.applied(group); err != nil {
+		return err
+	} else if !moves || ap != nil { // it gets a new configuration there
+		return move()
+	}
+	return h.giveUpAddress(id, move)
+}
+
 func (h *Hub) removeMachine(id string) error {
+	return h.giveUpAddress(id, func() error { return h.forget(id) })
+}
+
+// giveUpAddress takes the shared address out of a machine's configuration before
+// it stops following its location. It would keep the address otherwise, and
+// visitors would stay on a machine that no longer gets any changes.
+func (h *Hub) giveUpAddress(id string, then func() error) error {
+	h.mu.Lock()
+	m := h.machines[id]
+	if m == nil {
+		h.mu.Unlock()
+		return httpError{404, "That machine no longer exists"}
+	}
+	name, group := m.Name, m.Group
+	h.mu.Unlock()
+	l := h.lock(group)
+	l.Lock()
+	defer l.Unlock()
+	h.mu.Lock()
+	var rep *Report
+	if h.online(id) {
+		rep = h.links[id].report
+	}
+	h.mu.Unlock()
+	if rep == nil || rep.Share == nil || rep.Share.Address == "" {
+		return then()
+	}
+	ap, err := h.store.applied(group)
+	if err != nil {
+		return err
+	}
+	if ap != nil {
+		without := *ap
+		without.State.Groups = slices.Clone(ap.State.Groups)
+		without.State.group(group).SharedAddress = ""
+		if _, err := h.do(id, Job{Kind: "apply", Bundle: bundleFor(&without, group, rep.Env)}, jobTime); err != nil {
+			return bad("%s couldn't give up the shared address: %s", name, err)
+		}
+	}
+	return then()
+}
+
+func (h *Hub) forget(id string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.machines[id] == nil {
@@ -455,6 +513,8 @@ func (r *Rollout) set(id, state string) {
 	}
 }
 
+const tooOldToShare = "this machine runs an older hadeck that can't share an address; update it on the Updates page"
+
 type target struct {
 	id, name string
 	bundle   Bundle
@@ -703,6 +763,13 @@ func (h *Hub) behind(group string, ap *Applied) []target {
 			continue // needs the user's decision
 		}
 		b := bundleFor(ap, group, l.report.Env)
+		// An older agent would accept the configuration and ignore the address.
+		if g := ap.State.group(group); g.SharedAddress != "" && l.report.Share == nil {
+			l.failed, l.failMsg, l.failOut = b.ID, tooOldToShare, ""
+			continue
+		} else if l.failMsg == tooOldToShare {
+			l.failed, l.failMsg = "", ""
+		}
 		if l.report.Running != b.ID && l.failed != b.ID {
 			out = append(out, target{m.ID, m.Name, b, false})
 		}
@@ -735,9 +802,12 @@ func (h *Hub) retry(id string, takeover bool) error {
 		return bad("Nothing has been applied to this location yet. Review and apply your changes instead.")
 	}
 	h.mu.Lock()
-	env := h.link(id).report.Env
+	rep := h.link(id).report
 	h.mu.Unlock()
-	b := bundleFor(ap, group, env)
+	if ap.State.group(group).SharedAddress != "" && rep.Share == nil {
+		return bad("%s: %s", m.Name, tooOldToShare)
+	}
+	b := bundleFor(ap, group, rep.Env)
 	res, err := h.do(id, Job{Kind: "apply", Bundle: b, Takeover: takeover}, jobTime)
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -899,6 +969,13 @@ func (h *Hub) servers(all bool) []ServerHealth {
 		ap := applied[m.Group]
 		if ap == nil {
 			continue
+		}
+		// Servers are known by their position, which another configuration may
+		// give to a different one.
+		if h.online(m.ID) {
+			if r := h.links[m.ID].report; r.Running != bundleFor(ap, m.Group, r.Env).ID {
+				live.Backends = nil
+			}
 		}
 		add := func(key, backend, path string, p Pool) {
 			for i, s := range p.Servers {

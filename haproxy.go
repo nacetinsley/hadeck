@@ -286,6 +286,18 @@ func (c *Control) status() LiveStatus {
 	return ls
 }
 
+// freebsdCAs finds the trusted certificate authorities, which HAProxy from
+// FreeBSD's packages doesn't by itself. The last one is a directory of the base
+// system.
+func freebsdCAs() string {
+	for _, p := range []string{"/etc/ssl/cert.pem", "/usr/local/etc/ssl/cert.pem", "/usr/local/share/certs/ca-root-nss.crt", "/usr/share/certs/trusted"} {
+		if st, err := os.Stat(p); err == nil && st.Size() > 0 {
+			return p
+		}
+	}
+	return ""
+}
+
 // env describes this machine to the controller, which renders config for it.
 func (c *Control) env(certDir, acmeAddr string) RenderEnv {
 	e := RenderEnv{CertDir: certDir, DefaultCert: filepath.Join(certDir, "_default.pem"), Socket: c.Socket, AcmeAddr: acmeAddr}
@@ -294,6 +306,11 @@ func (c *Control) env(certDir, acmeAddr string) RenderEnv {
 	}
 	if runtime.GOOS == "windows" {
 		e.Socket = ""
+	}
+	// FreeBSD's service starts HAProxy without asking it to go to the background.
+	e.Daemon = c.Mode == "rcd"
+	if runtime.GOOS == "freebsd" {
+		e.CAFile = freebsdCAs()
 	}
 	switch c.Mode {
 	case "systemd", "supervise":

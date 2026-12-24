@@ -75,7 +75,7 @@ func runningProgram() ([]byte, error) {
 	if b, err := os.ReadFile("/proc/self/exe"); err == nil {
 		return b, nil
 	}
-	exe, err := os.Executable()
+	exe, err := program()
 	if err != nil {
 		return nil, err
 	}
@@ -84,9 +84,15 @@ func runningProgram() ([]byte, error) {
 
 // ---- replacing the running program ----
 
+// Asked once, at the start: FreeBSD can't say any more after an update or a
+// second "hadeck install" has replaced the file.
+var programPath, programErr = os.Executable()
+
+func program() (string, error) { return programPath, programErr }
+
 // updateBlocker says why this copy can't replace itself, or "".
 func updateBlocker() string {
-	exe, err := os.Executable()
+	exe, err := program()
 	if err == nil {
 		if p, e := filepath.EvalSymlinks(exe); e == nil {
 			exe = p
@@ -501,6 +507,15 @@ func (h *Hub) installRelease() (restart bool, err error) {
 		}
 	}
 	h.mu.Unlock()
+	if newer(version, rel.Version) {
+		shares, err := h.sharesAddress()
+		if err != nil {
+			return false, err
+		}
+		if shares {
+			return false, bad("Version %s is older, and may not know about shared addresses. Clear them under Locations and apply first, or nobody will have them.", rel.Version)
+		}
+	}
 	if rel.Version != version {
 		name := programName(runtime.GOOS, runtime.GOARCH)
 		if rel.Files[name] == "" {
@@ -515,6 +530,24 @@ func (h *Hub) installRelease() (restart bool, err error) {
 		}
 	}
 	return rel.Version != version, h.wantMachines(rel.Version)
+}
+
+// sharesAddress: whether any location has a shared address in service.
+func (h *Hub) sharesAddress() (bool, error) {
+	st, err := h.store.load()
+	if err != nil {
+		return false, err
+	}
+	for _, g := range st.Groups {
+		ap, err := h.store.applied(g.ID)
+		if err != nil {
+			return false, err
+		}
+		if ap != nil && ap.State.group(g.ID).SharedAddress != "" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // wantMachines tells machines to move to a version, including ones that are

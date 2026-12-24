@@ -3,6 +3,7 @@
 # Docker instead. Usage: ./package.sh VERSION [os/arch ...]
 set -e
 cd "$(dirname "$0")"
+root="$PWD"
 v="${1:?usage: ./package.sh VERSION}"; shift
 [ $# -gt 0 ] || set -- linux/amd64 linux/arm64 linux/arm linux/386 linux/riscv64 freebsd/amd64 freebsd/arm64 darwin/arm64 darwin/amd64 windows/amd64
 out="${OUT:-dist}"
@@ -15,6 +16,6 @@ done
 cd "$out"
 echo "$v" > VERSION
 sha256sum hadeck-* > SHA256SUMS
-cp ../LICENSE ../THIRD-PARTY-LICENSES .
+cp "$root/LICENSE" "$root/THIRD-PARTY-LICENSES" .
 tar -czf "../.release.tmp" VERSION SHA256SUMS LICENSE THIRD-PARTY-LICENSES hadeck-* && mv ../.release.tmp "hadeck-$v.tar.gz"
 ls -l

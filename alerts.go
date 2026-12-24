@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"slices"
@@ -76,7 +78,7 @@ func (w watchlist) look(now time.Time, sights []sight, wait, settle time.Duratio
 		case s.state == unseen:
 			a.Over = time.Time{}
 		case a.Over.IsZero():
-			a.Over = now
+			a.Over, a.Fixed = now, s.fixed
 		}
 	}
 	urgentFresh, urgentOver := false, false
@@ -206,10 +208,14 @@ type alerter struct {
 	hub    *Hub
 	minute time.Duration // shortened by tests
 
-	mu     sync.Mutex
-	failed string // why the last email couldn't be sent
-	next   time.Time
-	tries  int
+	saving sync.Mutex // the settings and their password are read and written together
+
+	mu      sync.Mutex
+	trouble string // why the last pass couldn't tell what's wrong
+	failed  string // why the last email couldn't be sent
+	next    time.Time
+	tries   int
+	saves   int // an email in progress mustn't report on newer settings
 }
 
 func newAlerter(h *Hub) *alerter {
@@ -220,10 +226,13 @@ func newAlerter(h *Hub) *alerter {
 	return a
 }
 
-func (s *Store) alertSettings() AlertSettings {
+func (s *Store) alertSettings() (AlertSettings, error) {
 	a := AlertSettings{Minutes: 5, MailServer: MailServer{Port: 465, Security: "tls", To: []string{}}}
-	readJSON(s.path("alerts.json"), &a)
-	return a
+	err := readJSON(s.path("alerts.json"), &a)
+	if errors.Is(err, fs.ErrNotExist) {
+		err = nil
+	}
+	return a, err
 }
 
 // mailPassword picks the password for the given settings: a newly typed one, or
@@ -232,11 +241,11 @@ func (a *alerter) mailPassword(in AlertSettings, typed string) (string, error) {
 	if in.User == "" || typed != "" {
 		return typed, nil
 	}
-	saved, old := a.hub.store.secrets().Mail, a.hub.store.alertSettings()
-	if saved != "" && (old.Server != in.Server || old.Port != in.Port || old.Security != in.Security || old.User != in.User) {
+	x := a.hub.store.secrets()
+	if x.Mail != "" && x.MailFor != in.account() {
 		return "", bad("Enter the password again, because the mail server's details changed")
 	}
-	return saved, nil
+	return x.Mail, nil
 }
 
 func (a *alerter) prepare(in *AlertSettings, typed string, needAll bool) (string, error) {
@@ -260,6 +269,8 @@ func (a *alerter) prepare(in *AlertSettings, typed string, needAll bool) (string
 }
 
 func (a *alerter) save(in AlertSettings, typed string) error {
+	a.saving.Lock()
+	defer a.saving.Unlock()
 	pw, err := a.prepare(&in, typed, in.On)
 	if err != nil {
 		return err
@@ -267,14 +278,15 @@ func (a *alerter) save(in AlertSettings, typed string) error {
 	if in.User == "" {
 		pw = ""
 	}
-	if err := a.hub.store.editSecrets(func(x *Secrets) { x.Mail = pw }); err != nil {
+	if err := a.hub.store.editSecrets(func(x *Secrets) { x.Mail, x.MailFor = pw, in.account() }); err != nil {
 		return err
 	}
 	if err := writeJSON(a.hub.store.path("alerts.json"), in); err != nil {
 		return err
 	}
 	a.mu.Lock()
-	a.failed, a.next, a.tries = "", time.Time{}, 0
+	a.trouble, a.failed, a.next, a.tries = "", "", time.Time{}, 0
+	a.saves++
 	a.mu.Unlock()
 	return nil
 }
@@ -294,11 +306,16 @@ func (a *alerter) test(in AlertSettings, typed string) error {
 func (a *alerter) status() any {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	set, _ := a.hub.store.alertSettings()
+	failed := a.trouble
+	if failed == "" {
+		failed = a.failed
+	}
 	return struct {
 		AlertSettings
 		HasPassword bool   `json:"hasPassword"`
 		Failed      string `json:"failed"`
-	}{a.hub.store.alertSettings(), a.hub.store.secrets().Mail != "", a.failed}
+	}{set, a.hub.store.secrets().Mail != "", failed}
 }
 
 func (a *alerter) loop() {
@@ -307,8 +324,19 @@ func (a *alerter) loop() {
 	readJSON(file, &list)
 	saved := ""
 	for ; ; time.Sleep(min(10*time.Second, a.minute)) {
-		set := a.hub.store.alertSettings()
+		a.saving.Lock()
+		set, err := a.hub.store.alertSettings()
+		pw, pwErr := a.mailPassword(set, "")
+		a.mu.Lock()
+		saves := a.saves
+		a.mu.Unlock()
+		a.saving.Unlock()
+		if err != nil {
+			a.note(err)
+			continue
+		}
 		if !set.On {
+			a.note(nil)
 			if len(list) > 0 || saved != "" {
 				list, saved = watchlist{}, ""
 				os.Remove(file)
@@ -316,13 +344,20 @@ func (a *alerter) loop() {
 			continue
 		}
 		now := time.Now()
-		sights := a.hub.sights(now)
+		sights, err := a.hub.sights(now)
+		a.note(err)
+		if err != nil {
+			continue // what can't be read isn't fixed
+		}
 		fresh, over := list.look(now, sights, time.Duration(set.Minutes)*a.minute, a.minute)
 		if len(fresh)+len(over) > 0 && a.ready(now) {
 			subject, text := list.compose(fresh, over, networkHint(sights))
-			err := set.send(a.hub.store.secrets().Mail, subject, text)
-			a.sent(err)
+			err := pwErr
 			if err == nil {
+				err = set.send(pw, subject, text)
+			}
+			a.sent(err, saves)
+			if err == nil || errors.As(err, new(refused)) {
 				for _, k := range fresh {
 					list[k].Told = true
 				}
@@ -363,15 +398,36 @@ func (a *alerter) ready(now time.Time) bool {
 	return !now.Before(a.next)
 }
 
-func (a *alerter) sent(err error) {
+// note remembers why a pass couldn't look, for the Settings page.
+func (a *alerter) note(err error) {
+	text := ""
+	if err != nil {
+		text = err.Error()
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if text != "" && text != a.trouble {
+		log.Printf("looking for problems to report: %v", err)
+	}
+	a.trouble = text
+}
+
+func (a *alerter) sent(err error, saves int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if saves != a.saves {
+		return
+	}
 	if err == nil {
 		a.failed, a.next, a.tries = "", time.Time{}, 0
 		return
 	}
 	log.Printf("sending an alert: %v", err)
 	a.failed = err.Error()
+	if errors.As(err, new(refused)) { // the others have it
+		a.next, a.tries = time.Time{}, 0
+		return
+	}
 	a.next = time.Now().Add(a.minute << min(a.tries, 4)) // 1 to 16 minutes
 	a.tries++
 }
@@ -393,7 +449,7 @@ func networkHint(sights []sight) string {
 }
 
 // sights looks at everything that can be alerted about.
-func (h *Hub) sights(now time.Time) []sight {
+func (h *Hub) sights(now time.Time) ([]sight, error) {
 	out := []sight{}
 	add := func(s sight) { out = append(out, s) }
 	is := func(bad bool) int {
@@ -404,7 +460,7 @@ func (h *Hub) sights(now time.Time) []sight {
 	}
 	st, err := h.store.load()
 	if err != nil {
-		return out
+		return nil, err
 	}
 	place := func(id string) string {
 		if g := st.group(id); g != nil {
@@ -453,7 +509,10 @@ func (h *Hub) sights(now time.Time) []sight {
 	seen := map[string]bool{}
 	for _, g := range st.Groups {
 		ap, err := h.store.applied(g.ID)
-		if err != nil || ap == nil {
+		if err != nil {
+			return nil, err
+		}
+		if ap == nil {
 			continue
 		}
 		for _, x := range ap.State.servicesIn(g.ID) {
@@ -466,10 +525,10 @@ func (h *Hub) sights(now time.Time) []sight {
 			}
 			seen[site.ID] = true
 			s := sight{key: "issue/" + site.ID, title: "No new certificate for " + site.Name, fixed: "Got a new certificate for " + site.Name}
-			if a, ok := attempts[site.ID]; ok && !a.Busy && a.Error != "" {
-				s.state, s.detail = broken, a.Error
-			} else if !needsCert(site, certs) {
+			if !needsCert(site, certs) {
 				s.state = good
+			} else if a, ok := attempts[site.ID]; ok && !a.Busy && a.Error != "" {
+				s.state, s.detail = broken, a.Error
 			}
 			add(s)
 		}
@@ -494,15 +553,17 @@ func (h *Hub) sights(now time.Time) []sight {
 		}
 		s := sight{key: "expiry/" + id, title: "The certificate for " + domains + " expires on " + date,
 			fixed: "The certificate for " + domains + " was renewed until " + date}
-		if left <= 0 { // reported again, even if the warning was
-			s.key, s.title = "expired/"+id, "The certificate for "+domains+" expired on "+date
-		}
 		s.detail = "Add its replacement on the Certificates page, delete this one there, then apply."
 		if c.Auto {
 			s.detail = "hadeck renews it by itself, but hasn't managed to. The Certificates page shows why."
 		}
 		// Renewal starts with a third of the life left, so this means trouble.
 		s.state = is(left < min(14*24*time.Hour, c.Expires.Sub(c.Issued)/4))
+		if left > 0 {
+			add(s)
+		}
+		// Reported again once it has expired, even if the warning was.
+		s.key, s.title, s.state = "expired/"+id, "The certificate for "+domains+" expired on "+date, is(left <= 0)
 		add(s)
 	}
 
@@ -519,7 +580,7 @@ func (h *Hub) sights(now time.Time) []sight {
 		s.state = map[string]int{"up": good, "down": broken}[e.Status]
 		add(s)
 	}
-	return out
+	return out, nil
 }
 
 // shareSights checks that exactly one machine has each shared address.
@@ -527,7 +588,7 @@ func shareSights(machines []MachineStatus, place func(string) string) []sight {
 	type group struct {
 		addr           string
 		holders        []string
-		online, silent int
+		online, silent int // connected, with and without a shared address, and not
 	}
 	groups, order := map[string]*group{}, []string{}
 	out := []sight{}
@@ -540,13 +601,14 @@ func shareSights(machines []MachineStatus, place func(string) string) []sight {
 		}
 		if m.State == "offline" {
 			g.silent++
+			out = append(out, sight{key: "keepalived/" + m.ID}) // can't tell
 			continue
 		}
+		g.online++
 		if m.Share == nil || m.Share.Address == "" {
 			continue
 		}
 		g.addr = m.Share.Address
-		g.online++
 		if m.Share.Holds {
 			g.holders = append(g.holders, m.Name)
 		}
@@ -560,9 +622,12 @@ func shareSights(machines []MachineStatus, place func(string) string) []sight {
 	for _, id := range order {
 		g := groups[id]
 		if g.addr == "" {
-			continue // none, or nobody is connected to tell
+			if g.online == 0 { // nobody is connected to tell
+				out = append(out, sight{key: "share/" + id})
+			}
+			continue
 		}
-		s := sight{key: "share/" + id + "/" + g.addr, state: good, fixed: "One machine at " + place(id) + " has the shared address " + g.addr + " again"}
+		s := sight{key: "share/" + id, state: good, fixed: "One machine at " + place(id) + " has the shared address " + g.addr + " again"}
 		switch {
 		case len(g.holders) > 1:
 			s.state, s.title = broken, "Several machines at "+place(id)+" use the shared address "+g.addr+" at once"

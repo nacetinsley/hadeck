@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSharedAddress(t *testing.T) {
@@ -36,6 +37,40 @@ func TestSharedAddress(t *testing.T) {
 	}
 }
 
+func TestNetAdmin(t *testing.T) {
+	for caps, want := range map[string]bool{"00000000a80425fb": false, "00000000a80435fb": true, "000001ffffffffff": true} {
+		if netAdmin("Name:\thadeck\nCapEff:\t"+caps+"\nCapBnd:\t0\n") != want {
+			t.Error(caps)
+		}
+	}
+}
+
+func TestOldAgentsDontGetASharedAddress(t *testing.T) {
+	store, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := newHub(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := fullState()
+	st.Groups[0].SharedAddress = "192.168.1.50"
+	if err := st.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	h.machines["m"] = &Machine{ID: "m", Group: "main"}
+	h.link("m").report, h.link("m").seen = &Report{Disk: "missing"}, time.Now()
+	ap := &Applied{State: st}
+	if len(h.behind("main", ap)) != 0 || h.link("m").failMsg != tooOldToShare {
+		t.Error("an older agent was sent a shared address it ignores")
+	}
+	h.link("m").report = &Report{Disk: "missing", Share: &ShareStatus{}}
+	if len(h.behind("main", ap)) != 1 {
+		t.Error("not caught up after its update")
+	}
+}
+
 func TestKeepalived(t *testing.T) {
 	self, err := os.Executable()
 	if err != nil {
@@ -44,6 +79,9 @@ func TestKeepalived(t *testing.T) {
 	conf := keepalivedConf("192.168.1.50", 80, "eth0", 24, self)
 	s := &Sharer{mode: "none", conf: t.TempDir() + "/keepalived.conf"}
 	os.WriteFile(s.conf, []byte(conf), 0o644)
+	if a := s.configured(); a != "192.168.1.50" {
+		t.Errorf("read the address as %q", a)
+	}
 	if bin := findKeepalived(); bin != "" {
 		if err := s.check(); err != nil {
 			t.Errorf("%v\n%s", err, conf)
@@ -111,7 +149,10 @@ func TestShareSights(t *testing.T) {
 	check(broken, m("a", "current", true, ""), m("b", "current", true, ""))
 	check(broken, m("a", "current", false, ""), m("b", "current", false, ""))
 	check(unseen, m("a", "offline", true, ""), m("b", "current", false, ""))
-	check(-1, m("a", "offline", true, ""), m("b", "offline", false, ""))
+	check(unseen, m("a", "offline", true, ""), m("b", "offline", false, "")) // still open, if it was reported
+	if s := shareSights([]MachineStatus{m("a", "offline", false, "")}, func(s string) string { return s }); s[0].key != "keepalived/a" || s[0].state != unseen {
+		t.Error("restarting a machine forgets that keepalived was down")
+	}
 	check(-1, MachineStatus{ID: "a", Group: "main", State: "current"}) // an older agent
 	if s := shareSights([]MachineStatus{m("a", "current", true, "keepalived isn't running")}, func(s string) string { return s }); s[0].key != "keepalived/a" || s[0].state != broken {
 		t.Error("keepalived being down goes unnoticed")

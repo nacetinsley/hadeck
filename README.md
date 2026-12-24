@@ -85,11 +85,12 @@ Versions before 0.2.0 can't update themselves. Copy the new program over once an
 | Where | How |
 |---|---|
 | Debian, Ubuntu, Alpine and other Linux with systemd or OpenRC | `hadeck install` as above |
+| FreeBSD | `hadeck install` as above, with the `freebsd` program |
 | Docker | `docker compose up -d`, or the image with `agent` as the command |
 | Anywhere without a service manager | `hadeck controller`, or `hadeck join ADDRESS TOKEN` then `hadeck agent`, which runs HAProxy itself |
 | HAProxy controlled some other way | `hadeck agent -reload-cmd "..." -check-cmd "... {file}"` |
 
-What has been tested: see "Testing" below. FreeBSD, macOS and Windows builds compile, but haven't been run.
+What has been tested: see "Testing" below. The macOS, Windows, RISC-V and 32-bit Intel builds compile, but haven't been run.
 
 ## Ports
 
@@ -127,6 +128,7 @@ Two or more machines at one location can share an extra IP address. One of them 
 - The machines find each other by VRRP (IP protocol 112, to 224.0.0.18). Firewalls between them must let it through, and most cloud providers don't.
 - If something else on the network uses keepalived or VRRP, its virtual router ID must differ from the last number of the shared address.
 - In Docker, the container needs `--cap-add NET_ADMIN` and the host's network (`--network host`).
+- Clear the shared address and apply before you go back to hadeck 0.4.0 or older, which doesn't know about it. Otherwise no machine keeps it.
 - hadeck writes `/etc/keepalived/keepalived.conf`, and doesn't touch one it didn't write.
 
 It needs Linux with systemd or OpenRC, or the Docker image.
@@ -153,7 +155,9 @@ Under Settings, "Email alerts" sends an email when:
 
 Each problem is reported once, after it has lasted as long as you choose, and again when it's fixed. Problems that start together share an email. Changes to these settings take effect at once, without applying.
 
-Any mail server that accepts a user name and password works. For Cloudflare's, use `smtp.mx.cloudflare.net`, port 465, TLS, the user name `api_token`, and an API token as the password.
+If you gave the agent its own reload command, it can't tell whether HAProxy is running, so that isn't reported.
+
+Any mail server that accepts a user name and password over an encrypted connection works. For Cloudflare's, use `smtp.mx.cloudflare.net`, port 465, TLS, the user name `api_token`, and an API token as the password.
 
 The controller sends the emails, so it can't report that it's down itself or has lost its internet connection. Watch its web interface, port 8443, from somewhere else if that matters to you.
 
@@ -171,9 +175,9 @@ The controller sends the emails, so it can't report that it's down itself or has
 
 ## Testing
 
-`test/run.sh` needs Docker and Node. It runs the unit tests against HAProxy 2.6, 3.0 and 3.4, and an end-to-end test with a controller and three machines, including certificates from a local authority. `test/services.sh` tests `hadeck install` and updates, including versions broken on purpose, on real systemd and OpenRC.
+`test/run.sh` needs Docker and Node. It runs the unit tests against HAProxy 2.6, 3.0 and 3.4, and an end-to-end test with a controller and three machines, including certificates from a local authority. `test/services.sh` tests `hadeck install` and updates, including versions broken on purpose, on real systemd and OpenRC. `test/freebsd.sh` does the same on FreeBSD, in a virtual machine.
 
-GitHub runs both for every push to `main` and every pull request, and builds the programs, which can be downloaded from the run's page for 14 days.
+GitHub runs them all for every push to `main` and every pull request, the Linux ones on both 64-bit Intel/AMD and 64-bit ARM, and builds the programs, which can be downloaded from the run's page for 14 days.
 
 ## License
 

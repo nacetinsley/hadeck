@@ -89,12 +89,12 @@ func TestHAProxyAccepts(t *testing.T) {
 		}
 		pem, _ := selfSigned([]string{"*.example.com"}, 10)
 		certs := map[string]string{"wildcard-example-com": string(pem)}
-		b := a.bundle(st, certs)
+		env := a.report().Env
+		env.LogTarget = "" // or HAProxy warns about the extra section, which has its own mode
 		if name == "log" {
-			env := a.report().Env
 			env.LogTarget = "127.0.0.1:514 local0"
-			b = bundleFor(&Applied{State: st, Certs: certs}, "main", env)
 		}
+		b := bundleFor(&Applied{State: st, Certs: certs}, "main", env)
 		out, err := a.check(b)
 		if err != nil || strings.Contains(out, "WARNING") {
 			t.Errorf("%s: %v\n%s\n%s", name, err, out, b.Cfg)
@@ -385,6 +385,16 @@ func TestReleases(t *testing.T) {
 	}{{"1.10.0", "1.9.9", true}, {"1.0.0", "1.0.0", false}, {"0.9.0", "1.0.0", false}, {"2.0.0", "dev", false}, {"", "1.0.0", false}} {
 		if newer(c.a, c.b) != c.ok {
 			t.Error(c)
+		}
+	}
+}
+
+// FreeBSD's service would otherwise wait for HAProxy forever.
+func TestDaemonOnlyOnFreeBSD(t *testing.T) {
+	for mode, want := range map[string]bool{"rcd": true, "systemd": false, "openrc": false, "supervise": false} {
+		c := &Control{Mode: mode}
+		if got := strings.Contains(render(defaultState(), "main", "", c.env("/c", "127.0.0.1:1")), "\n    daemon\n"); got != want {
+			t.Errorf("%s: daemon is %v", mode, got)
 		}
 	}
 }

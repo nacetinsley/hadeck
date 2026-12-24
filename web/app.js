@@ -362,7 +362,7 @@ function editMachine(m) {
   const o = { name: m.name, group: m.group }, slot = h("div");
   dialog(h("h2", 0, "Edit machine"), input(o, "name", "Name"), select(o, "group", "Location", S.state.groups.map(g => [g.id, g.name]), { hint: "Moving a machine makes it serve the new location's websites right away." }), slot,
     h("div.row", 0, h("button.primary", { onclick: e => act(e.target, slot, async () => { await api("PUT", "machines/" + m.id, o); closeDialog(); await refresh(); }) }, "Save machine"), h("button", { onclick: closeDialog }, "Cancel"),
-      h("button.danger", { onclick: () => confirmThen("Remove " + m.name + "?", "hadeck stops managing it. HAProxy there keeps running with its current configuration.", "Remove machine", () => api("DELETE", "machines/" + m.id)) }, "Remove machine")));
+      h("button.danger", { onclick: () => confirmThen("Remove " + m.name + "?", "hadeck stops managing it. HAProxy there keeps running with its current configuration." + (!m.share?.address ? "" : m.state === "offline" ? " It isn't connected, so it can't be told to give up the shared address. If it's still running, uninstall keepalived there or turn it off." : " It gives up the shared address first."), "Remove machine", () => api("DELETE", "machines/" + m.id)) }, "Remove machine")));
 }
 function addLocation() {
   const o = { name: "" }, slot = h("div");
@@ -603,7 +603,7 @@ pages.settings = main => {
       h("label.field", 0, h("span", 0, "Load from a file"), file), s4,
       h("div", 0, h("button", { onclick: e => act(e.target, s4, async () => { const f = file.files[0]; if (!f) throw new Refused("Choose a file first"); let j; try { j = JSON.parse(await f.text()); } catch { throw new Refused("That file isn't a hadeck setup file"); } await api("POST", "import", j); await refresh(); location.hash = "#/review"; }) }, "Load into the draft"))),
     h("p.small.muted", 0, "hadeck " + S.version));
-  return { update: live(failBox, () => S.alerts.failed, () => S.alerts.failed && h("div.note.error", 0, h("p", 0, "The last alert couldn't be sent, and is being tried again: " + S.alerts.failed))) };
+  return { update: live(failBox, () => S.alerts.failed, () => S.alerts.failed && h("div.note.error", 0, h("p", 0, "Email alerts have a problem: " + S.alerts.failed))) };
 };
 
 start();

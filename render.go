@@ -21,6 +21,8 @@ type RenderEnv struct {
 	Group       string `json:"group"`
 	Chroot      string `json:"chroot"`
 	LogTarget   string `json:"logTarget"`
+	Daemon      bool   `json:"daemon"`   // HAProxy must put itself in the background
+	CAFile      string `json:"caFile"`   // trusted authorities, where HAProxy can't find the system's
 	ShortDNS    bool   `json:"shortDns"` // the DNS server knows names without dots
 	AcmeAddr    string `json:"acmeAddr"` // where HAProxy reaches the agent's challenge responder
 }
@@ -70,6 +72,9 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 		w("    log %s", env.LogTarget)
 	}
 	w("    maxconn %d", s.MaxConn)
+	if env.Daemon {
+		w("    daemon")
+	}
 	if env.User != "" {
 		w("    user %s", env.User)
 	}
@@ -369,7 +374,11 @@ func renderPool(w func(string, ...any), env RenderEnv, name string, site Site, p
 				sni = "str(" + check + ")"
 			}
 			if s.TLSVerify {
-				line += " ssl verify required ca-file @system-ca"
+				cas := "@system-ca"
+				if env.CAFile != "" {
+					cas = quote(env.CAFile)
+				}
+				line += " ssl verify required ca-file " + cas
 			} else {
 				line += " ssl verify none"
 			}

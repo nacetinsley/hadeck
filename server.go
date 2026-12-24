@@ -233,7 +233,7 @@ func (s *WebServer) routes() http.Handler {
 		if st.group(in.Group) == nil {
 			return nil, bad("That location no longer exists")
 		}
-		return nil, s.hub.editMachine(r.PathValue("id"), func(m *Machine) { m.Name, m.Group = in.Name, in.Group })
+		return nil, s.hub.moveMachine(r.PathValue("id"), in.Name, in.Group)
 	})
 	auth("DELETE /api/machines/{id}", func(r *http.Request) (any, error) {
 		return nil, s.hub.removeMachine(r.PathValue("id"))

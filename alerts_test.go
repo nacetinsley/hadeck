@@ -5,11 +5,13 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"mime/quotedprintable"
 	"net"
 	"net/mail"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -112,7 +114,10 @@ func TestSights(t *testing.T) {
 	h.machines["m"] = &Machine{ID: "m", Name: "one", Group: "main"}
 	find := func(now time.Time, prefix string) (int, string) {
 		t.Helper()
-		all := h.sights(now)
+		all, err := h.sights(now)
+		if err != nil {
+			t.Fatal(err)
+		}
 		i := slices.IndexFunc(all, func(s sight) bool { return strings.HasPrefix(s.key, prefix) })
 		if i < 0 {
 			return -1, ""
@@ -133,9 +138,13 @@ func TestSights(t *testing.T) {
 	h.link("m").report = &Report{Disk: "ours", Mode: "systemd", Live: LiveStatus{Running: true, Backends: map[string]map[string]ServerStatus{
 		"blog": {"s1": {Status: "DOWN", Code: "L4TOUT"}, "s2": {Status: "UP"}}, "hadeck_tcp_db": {"s1": {Status: "DOWN"}}}}}
 	h.link("m").seen = now
+	expect(now, "config/m", unseen) // still catching up
+	expect(now, "server|blog||127.0.0.1:8001|m", unseen)
+	ap, _ := store.applied("main")
+	h.link("m").report.Running = bundleFor(ap, "main", RenderEnv{}).ID
+	expect(now, "config/m", good)
 	expect(now, "machine/m", good)
 	expect(now, "haproxy/m", good)
-	expect(now, "config/m", unseen) // still catching up
 	expect(now, "server|blog||127.0.0.1:8001|m", broken)
 	expect(now, "server|blog||::1:8002|m", good)
 	expect(now, "server|tcp/db||127.0.0.1:5433|m", broken)
@@ -157,16 +166,76 @@ func TestSights(t *testing.T) {
 	expect(now.Add(8*24*time.Hour), "expiry/soon", broken)
 	expect(now.Add(11*24*time.Hour), "expired/soon", broken)
 	expect(now.Add(11*24*time.Hour), "expiry/soon", -1)
+	expect(now, "expired/soon", good) // so that a renewal is reported
 
 	expect(now, "issue/blog", unseen)
 	h.acme.state["blog"] = &acmeAttempt{Error: "nope"}
 	expect(now, "issue/blog", broken)
 	h.acme.state["blog"] = &acmeAttempt{Busy: true}
 	expect(now, "issue/blog", unseen)
+
+	// A problem that went away by itself is over, whatever was tried before.
+	names := []string{}
+	for _, s := range st.Sites {
+		if s.ID == "blog" {
+			names = s.Domains
+		}
+	}
+	pem, _ := selfSigned(names, 60)
+	if err := os.WriteFile(store.path("certs", autoPrefix+"blog.pem"), pem, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.acme.state["blog"] = &acmeAttempt{Error: "nope"}
+	expect(now, "issue/blog", good)
+
+	os.WriteFile(store.path("applied", "main.json"), []byte("{"), 0o600)
+	if _, err := h.sights(now); err == nil {
+		t.Error("a damaged file looks like nothing is wrong")
+	}
+}
+
+func TestFixedSaysWhatIsTrueNow(t *testing.T) {
+	w, now := watchlist{}, time.Now()
+	w.look(now, []sight{{key: "x", state: broken, fixed: "until May"}}, 0, 0)
+	w.look(now, []sight{{key: "x", state: good, fixed: "until August"}}, 0, 0)
+	if w["x"].Fixed != "until August" {
+		t.Error(w["x"].Fixed)
+	}
+}
+
+func TestMailPasswordStaysWithItsServer(t *testing.T) {
+	store, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := newHub(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := AlertSettings{Minutes: 5, MailServer: MailServer{Server: "one.test", Port: 465, Security: "tls", User: "me", From: "a@b.test", To: []string{"a@b.test"}}}
+	if err := h.alerts.save(in, "pw"); err != nil {
+		t.Fatal(err)
+	}
+	if pw, err := h.alerts.mailPassword(in, ""); pw != "pw" || err != nil {
+		t.Error(pw, err)
+	}
+	in.Server = "two.test"
+	if pw, err := h.alerts.mailPassword(in, ""); pw != "" || err == nil {
+		t.Error("the password would go to another server")
+	}
+	saves := h.alerts.saves
+	in.Server = "one.test"
+	if err := h.alerts.save(in, ""); err != nil {
+		t.Fatal(err)
+	}
+	h.alerts.sent(errors.New("old"), saves)
+	if h.alerts.failed != "" {
+		t.Error("an old email reports on new settings")
+	}
 }
 
 // mailbox is a mail server that asks for a password.
-func mailbox(t *testing.T, implicit bool, conf *tls.Config) (int, chan string) {
+func mailbox(t *testing.T, implicit bool, conf *tls.Config, kinds string) (int, chan string) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -193,7 +262,7 @@ func mailbox(t *testing.T, implicit bool, conf *tls.Config) (int, chan string) {
 			switch verb {
 			case "EHLO":
 				if secure {
-					say("250-hi\r\n250 AUTH PLAIN")
+					say("250-hi\r\n250 AUTH " + kinds)
 				} else {
 					say("250-hi\r\n250 STARTTLS")
 				}
@@ -202,10 +271,26 @@ func mailbox(t *testing.T, implicit bool, conf *tls.Config) (int, chan string) {
 				c = tls.Server(c, conf)
 				r, secure = bufio.NewReader(c), true
 			case "AUTH":
-				if b, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(rest, "PLAIN ")); string(b) == "\x00me\x00pw" {
+				if rest == "LOGIN" {
+					say("334 " + base64.StdEncoding.EncodeToString([]byte("Username:")))
+					u, _ := r.ReadString('\n')
+					say("334 " + base64.StdEncoding.EncodeToString([]byte("Password:")))
+					p, _ := r.ReadString('\n')
+					if strings.TrimSpace(u) == "bWU=" && strings.TrimSpace(p) == "cHc=" {
+						say("235 ok")
+					} else {
+						say("535 wrong password")
+					}
+				} else if b, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(rest, "PLAIN ")); string(b) == "\x00me\x00pw" {
 					say("235 ok")
 				} else {
 					say("535 wrong password")
+				}
+			case "RCPT":
+				if strings.Contains(rest, "gone@") {
+					say("550 no such mailbox")
+				} else {
+					say("250 ok")
 				}
 			case "DATA":
 				say("354 go")
@@ -248,7 +333,7 @@ func TestMail(t *testing.T) {
 	conf := &tls.Config{Certificates: []tls.Certificate{pair}}
 	m := MailServer{Server: "localhost", User: "me", From: "from@example.com", To: []string{"a@example.com", "b@example.com"}}
 	for _, kind := range []string{"tls", "starttls"} {
-		port, got := mailbox(t, kind == "tls", conf)
+		port, got := mailbox(t, kind == "tls", conf, "PLAIN LOGIN")
 		m.Port, m.Security = port, kind
 		mailRoots = nil
 		if err := m.send("pw", "s", "t"); err == nil || !strings.Contains(err.Error(), "certificate") {
@@ -273,6 +358,20 @@ func TestMail(t *testing.T) {
 		if string(body) != text || msg.Header.Get("Bcc") != "" || msg.Header.Get("To") != "a@example.com, b@example.com" {
 			t.Errorf("%s: got %s", kind, raw)
 		}
+	}
+	port, got := mailbox(t, true, conf, "LOGIN")
+	some := m
+	some.Port, some.Security = port, "tls"
+	some.To = []string{"gone@example.com", "b@example.com"}
+	if err := some.send("pw", "s", "t"); !errors.As(err, new(refused)) || !strings.Contains(err.Error(), "gone@example.com (550") {
+		t.Error(err)
+	}
+	if len(got) != 1 {
+		t.Error("one bad address stops the email for everyone")
+	}
+	some.To = some.To[:1]
+	if err := some.send("pw", "s", "t"); err == nil || errors.As(err, new(refused)) {
+		t.Error(err)
 	}
 	mailRoots = nil
 	m.Security = "tls" // to the STARTTLS port

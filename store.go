@@ -197,6 +197,7 @@ type Secrets struct {
 	Cloudflare string `json:"cloudflare"`
 	GitHub     string `json:"github"`
 	Mail       string `json:"mail"`
+	MailFor    string `json:"mailFor"` // the account that password belongs to
 }
 
 func (s *Store) secrets() Secrets {

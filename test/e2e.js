@@ -318,6 +318,14 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   console.log("     took " + (Date.now() - t) + " ms");
   d("start", NET + "-" + second);
   await until("both back", async () => (await state()).machines.every(m => m.state === "current"));
+
+  // Moving the holder to a location without a configuration of its own.
+  const spare = (await api("POST", "/api/groups", { name: "Spare" })).id, mover = await until("a holder", one);
+  const machine = (await state()).machines.find(m => m.name === mover);
+  await api("PUT", "/api/machines/" + machine.id, { name: mover, group: spare });
+  ok(!!await until("the other one has it", () => one(mover)) && !!await until("website still there", async () => visit()), "a machine that leaves gives the shared address up");
+  await api("PUT", "/api/machines/" + machine.id, { name: mover, group: "main" });
+  await until("it is back", async () => (await state()).machines.every(m => m.state === "current"));
   await share("");
   r = await apply(["main"]);
   ok(r.error === "" && !!await until("release", async () => !(await holders()).length && !visit()), "turning it off releases it", r);

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/mail"
 	"net/smtp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -97,12 +98,44 @@ func (m *MailServer) message(subject, text string, now time.Time) []byte {
 	return b.Bytes()
 }
 
+// account names who a password belongs to, so it never goes to anyone else.
+func (m *MailServer) account() string {
+	return fmt.Sprintf("%s %s:%d %s", m.Security, m.Server, m.Port, m.User)
+}
+
+// refused: the email was sent, but not to everyone.
+type refused struct{ text string }
+
+func (r refused) Error() string { return r.text }
+
+// loginAuth is the older way to sign in, the only one some servers offer.
+type loginAuth struct{ user, password string }
+
+func (a loginAuth) Start(s *smtp.ServerInfo) (string, []byte, error) {
+	if !s.TLS {
+		return "", nil, errors.New("the connection isn't encrypted")
+	}
+	return "LOGIN", nil, nil
+}
+
+func (a loginAuth) Next(prompt []byte, more bool) ([]byte, error) {
+	if !more {
+		return nil, nil
+	}
+	if strings.HasPrefix(strings.ToLower(string(prompt)), "user") {
+		return []byte(a.user), nil
+	}
+	return []byte(a.password), nil
+}
+
 func (m *MailServer) send(password, subject, text string) error {
 	addr := net.JoinHostPort(m.Server, strconv.Itoa(m.Port))
 	if err := m.deliver(addr, password, m.message(subject, text, time.Now())); err != nil {
 		var ne net.Error
 		var re tls.RecordHeaderError
 		switch {
+		case errors.As(err, new(refused)):
+			return err
 		case errors.As(err, &re):
 			return fmt.Errorf("%s doesn't use TLS from the start of the connection; try STARTTLS", addr)
 		case errors.As(err, &ne) && ne.Timeout():
@@ -141,17 +174,26 @@ func (m *MailServer) deliver(addr, password string, msg []byte) error {
 		}
 	}
 	if m.User != "" {
-		if err := c.Auth(smtp.PlainAuth("", m.User, password, m.Server)); err != nil {
+		auth := smtp.PlainAuth("", m.User, password, m.Server)
+		_, offered := c.Extension("AUTH")
+		if kinds := strings.Fields(strings.ToUpper(offered)); slices.Contains(kinds, "LOGIN") && !slices.Contains(kinds, "PLAIN") {
+			auth = loginAuth{m.User, password}
+		}
+		if err := c.Auth(auth); err != nil {
 			return fmt.Errorf("signing in failed: %w", err)
 		}
 	}
 	if err := c.Mail(m.From); err != nil {
 		return err
 	}
+	var no []string
 	for _, to := range m.To {
-		if err := c.Rcpt(to); err != nil {
-			return err
+		if err = c.Rcpt(to); err != nil {
+			no = append(no, fmt.Sprintf("%s (%v)", to, err))
 		}
+	}
+	if len(no) == len(m.To) {
+		return fmt.Errorf("it refused %s", strings.Join(no, ", "))
 	}
 	w, err := c.Data()
 	if err != nil {
@@ -164,5 +206,8 @@ func (m *MailServer) deliver(addr, password string, msg []byte) error {
 		return err
 	}
 	c.Quit() // the message is already accepted
+	if len(no) > 0 {
+		return refused{"the mail server refused to deliver to " + strings.Join(no, ", ") + "; the other addresses were sent the email"}
+	}
 	return nil
 }

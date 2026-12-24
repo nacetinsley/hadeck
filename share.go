@@ -87,6 +87,20 @@ func findKeepalived() string {
 	return ""
 }
 
+// netAdmin reads whether a process may manage network addresses. Without that,
+// keepalived would still claim the address and keep it from the other machines.
+func netAdmin(status string) bool {
+	_, rest, ok := strings.Cut(status, "\nCapEff:")
+	line, _, _ := strings.Cut(rest, "\n")
+	caps, err := strconv.ParseUint(strings.TrimSpace(line), 16, 64)
+	return !ok || err != nil || caps&(1<<12) != 0
+}
+
+func (s *Sharer) allowed() bool {
+	b, _ := os.ReadFile("/proc/self/status")
+	return s.mode != "supervise" || netAdmin(string(b))
+}
+
 func holdsAddress(addr string) bool {
 	list, _ := net.InterfaceAddrs()
 	return slices.ContainsFunc(list, func(a net.Addr) bool {
@@ -95,7 +109,8 @@ func holdsAddress(addr string) bool {
 	})
 }
 
-// networkFor finds the interface whose network the address belongs to.
+// networkFor finds the interface whose network the address belongs to, or the
+// smallest such network if there are several.
 func networkFor(addr string) (name string, bits int, err error) {
 	ip := net.ParseIP(addr)
 	list, err := net.Interfaces()
@@ -112,10 +127,13 @@ func networkFor(addr string) (name string, bits int, err error) {
 			if !ok || n.IP.To4() == nil || n.IP.Equal(ip) || !n.Contains(ip) {
 				continue
 			}
-			if bits, _ = n.Mask.Size(); bits < 31 {
-				return i.Name, bits, nil
+			if b, _ := n.Mask.Size(); b < 31 && b > bits {
+				name, bits = i.Name, b
 			}
 		}
+	}
+	if name != "" {
+		return name, bits, nil
 	}
 	return "", 0, fmt.Errorf("the shared address %s isn't in any network this machine is on", addr)
 }
@@ -172,6 +190,9 @@ func (s *Sharer) plan(cfg string) (string, error) {
 	if s.mode != "systemd" && s.mode != "openrc" && s.mode != "supervise" {
 		return "", errors.New("a shared address needs Linux with systemd or OpenRC, or the Docker image")
 	}
+	if !s.allowed() {
+		return "", errors.New("this container may not manage network addresses; start it again with --cap-add NET_ADMIN")
+	}
 	if findKeepalived() == "" {
 		how := "install keepalived there"
 		for _, m := range [][2]string{{"apt-get", "apt install keepalived"}, {"apk", "apk add keepalived"}, {"dnf", "dnf install keepalived"}} {
@@ -193,11 +214,11 @@ func (s *Sharer) plan(cfg string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	program, err := os.Executable()
+	self, err := program()
 	if err != nil {
 		return "", err
 	}
-	return keepalivedConf(addr, port, iface, bits, program), nil
+	return keepalivedConf(addr, port, iface, bits, self), nil
 }
 
 // apply makes keepalived match a haproxy.cfg that was just put in service.
@@ -249,7 +270,11 @@ func (s *Sharer) check() error {
 }
 
 func (s *Sharer) remove() error {
-	switch s.mode {
+	mode := s.mode
+	if findKeepalived() == "" {
+		mode = "" // it was uninstalled, so there is nothing to stop
+	}
+	switch mode {
 	case "systemd":
 		if out, err := run(30*time.Second, "systemctl", "disable", "--now", "keepalived"); err != nil {
 			return fmt.Errorf("stopping keepalived: %w %s", err, out)
@@ -300,9 +325,21 @@ func (s *Sharer) running() bool {
 	return err == nil
 }
 
-func (s *Sharer) status(cfg string) *ShareStatus {
-	st := &ShareStatus{}
-	if st.Address, _ = shareIn(cfg); st.Address == "" {
+var reAddress = regexp.MustCompile(`(?m)^        ([0-9.]+)/[0-9]+ dev `)
+
+// configured is the address keepalived was last set up with.
+func (s *Sharer) configured() string {
+	if cfg, ours := s.current(); ours {
+		if m := reAddress.FindStringSubmatch(cfg); m != nil {
+			return m[1]
+		}
+	}
+	return ""
+}
+
+func (s *Sharer) status(addr string) *ShareStatus {
+	st := &ShareStatus{Address: addr}
+	if addr == "" {
 		return st
 	}
 	st.Holds = holdsAddress(st.Address)
@@ -331,7 +368,7 @@ func (s *Sharer) supervise() {
 		}
 		_, ours := s.current()
 		bin := findKeepalived()
-		if !ours || bin == "" {
+		if !ours || bin == "" || !s.allowed() {
 			s.mu.Unlock()
 			time.Sleep(200 * time.Millisecond)
 			continue
