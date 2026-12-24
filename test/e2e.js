@@ -69,6 +69,8 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   ok((await api("POST", "/api/setup", { code, password: "longenough1" }))._ === 200, "setup code works");
   ok((await api("POST", "/api/setup", { code, password: "longenough2" }))._ === 403, "setup code works only once");
 
+  ok((await api("DELETE", "/api/groups/..%2Fauth"))._ === 404 && !(await api("GET", "/api/session")).setup, "deleting a location can't delete other files");
+
   // ---- joining
   const office = (await api("POST", "/api/groups", { name: "Office" })).id;
   const tok = async g => (await api("POST", "/api/join", { group: g })).token;

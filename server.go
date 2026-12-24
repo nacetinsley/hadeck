@@ -77,7 +77,8 @@ func (s *WebServer) routes() http.Handler {
 			delete(s.sessions, hashKey(c.Value))
 			s.mu.Unlock()
 		}
-		http.SetCookie(w, &http.Cookie{Name: "hadeck", Path: "/", MaxAge: -1})
+		http.SetCookie(w, &http.Cookie{Name: "hadeck", Path: "/", MaxAge: -1, HttpOnly: true,
+			Secure: s.secure, SameSite: http.SameSiteStrictMode})
 		return nil, nil
 	})
 	open("POST /api/password", func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -169,6 +170,10 @@ func (s *WebServer) routes() http.Handler {
 			return nil, bad("Move or remove this location's machines first")
 		}
 		err := s.edit(func(st *State) error {
+			// Also keeps anything but a real ID out of the file name below.
+			if st.group(id) == nil {
+				return httpError{404, "That location no longer exists"}
+			}
 			if n := len(st.sitesIn(id)); n > 0 {
 				return bad("%d websites still use this location. Move or delete them first.", n)
 			}
