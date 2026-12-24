@@ -57,7 +57,7 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   d("cp", NET + "-pebble:/test/certs/pebble.minica.pem", root + "/build/minica.pem");
   const bin = ["-v", root + "/build:/b:ro"];
   up("ctl", [...bin, "-p", `127.0.0.1:${B + 400}:8443`, "-e", "HADECK_HTTP=1", "-e", "SSL_CERT_FILE=/b/minica.pem", "-e", "HADECK_CLOUDFLARE_API=http://helper:8009", "-e", "HADECK_ALERT_MINUTE=1s", "hadeck-test:deb13", "/b/hadeck", "controller"]);
-  const m = (n, img, a, b) => up(n, [...bin, "-p", `127.0.0.1:${a}:80`, "-p", `127.0.0.1:${b}:443`, "hadeck-test:" + img, "sh", "-c", "while ! [ -f /var/lib/hadeck-agent/agent.json ]; do sleep .2; done; exec /b/hadeck agent"]);
+  const m = (n, img, a, b) => up(n, [...bin, "--cap-add", "NET_ADMIN", "-p", `127.0.0.1:${a}:80`, "-p", `127.0.0.1:${b}:443`, "hadeck-test:" + img, "sh", "-c", "while ! [ -f /var/lib/hadeck-agent/agent.json ]; do sleep .2; done; exec /b/hadeck agent"]);
   m("a1", "deb13", B + 81, B + 441); m("a2", "deb12", B + 82, B + 442); m("b1", "alpine", B + 83, B + 443);
 
   // ---- setup and sign-in
@@ -286,6 +286,41 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   ok(!!s, "no unapplied changes after issuing");
   const left = d("exec", NET + "-ctl", "curl", "-s", "-H", "Authorization: Bearer good-token", "http://helper:8009/left");
   ok(JSON.parse(left).result === 0, "DNS records are cleaned up", left);
+
+  // ---- a shared address
+  const vip = ip("a1").replace(/\d+$/, "250"), main = (await state()).state.groups.find(g => g.id === "main");
+  const share = a => api("PUT", "/api/groups/main", { ...main, sharedAddress: a });
+  await share("10.99.0.1");
+  r = await apply(["main"]);
+  ok(/isn't in any network/.test(r.error), "an address from another network is refused", r);
+  await share(ip("a2"));
+  r = await apply(["main"]);
+  ok(/already belongs to this machine/.test(r.error), "a machine's own address is refused", r);
+  await share(vip);
+  await api("POST", "/api/sites", site("Plain", ["plain.test"], ["main"]));
+  r = await apply(["main"]);
+  ok(r.error === "", "apply a shared address", r);
+  const visit = () => /"name":"one"/.test(spawnSync("docker", ["exec", NET + "-ctl", "curl", "-s", "-m", "1", "-H", "Host: plain.test", "http://" + vip + "/"], { env, encoding: "utf8" }).stdout);
+  const holders = async () => (await state()).machines.filter(m => m.state !== "offline" && m.share?.holds).map(m => m.name);
+  const one = async not => { const h = await holders(); return h.length === 1 && h[0] !== not && h[0]; };
+  const first = await until("one holder", one);
+  ok(first && visit(), "exactly one machine has it, and websites work there");
+  // Its HAProxy keeps dying, while the machine itself is fine.
+  d("exec", "-d", NET + "-" + first, "sh", "-c", "end=$(($(date +%s)+20)); while [ $(date +%s) -lt $end ]; do for p in /proc/[0-9]*; do grep -q '^Name:.haproxy' $p/status 2>/dev/null && kill -9 ${p#/proc/}; done; sleep .1; done");
+  let t = Date.now();
+  const second = await until("takeover after HAProxy fails", () => one(first));
+  ok(second && !!await until("website on the shared address", async () => visit()), "another machine takes over when HAProxy stops");
+  await sleep(Math.max(0, 24000 - (Date.now() - t)));
+  ok(await one() === second, "it stays there when the first machine recovers", await holders());
+  d("kill", NET + "-" + second); t = Date.now();
+  while (!visit() && Date.now() - t < 30000);
+  ok(Date.now() - t < 10000, "and moves within seconds when the whole machine stops", Date.now() - t);
+  console.log("     took " + (Date.now() - t) + " ms");
+  d("start", NET + "-" + second);
+  await until("both back", async () => (await state()).machines.every(m => m.state === "current"));
+  await share("");
+  r = await apply(["main"]);
+  ok(r.error === "" && !!await until("release", async () => !(await holders()).length && !visit()), "turning it off releases it", r);
 
   }
 })().catch(e => { console.error(e.stderr || e); process.exit(1); });

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
@@ -52,6 +53,7 @@ type pending struct {
 	job    Job
 	result chan Result
 	gone   context.Context
+	again  bool // was sent a second time
 }
 
 // Rollout is progress shown while a location changes, and its outcome after.
@@ -308,6 +310,8 @@ func (h *Hub) join(r *http.Request) (any, error) {
 
 // poll holds an agent's request open until there is work for it.
 func (h *Hub) poll(w http.ResponseWriter, r *http.Request, id string) {
+	// Go only notices that a caller hung up once the request is read to the end.
+	io.Copy(io.Discard, r.Body)
 	ctx, cancel := context.WithTimeout(r.Context(), pollHold)
 	defer cancel()
 	h.mu.Lock()
@@ -316,6 +320,18 @@ func (h *Hub) poll(w http.ResponseWriter, r *http.Request, id string) {
 		l.stopPoll() // an older request may be a dead connection
 	}
 	l.stopPoll = cancel
+	// An agent only asks for work when it has none. A job it still owes us went
+	// to a connection that had died, or was lost in a crash, so send it again,
+	// once. Repeating an update could undo what the first one did.
+	for _, p := range h.waiting {
+		if strings.HasPrefix(p.job.ID, id+"-") && !p.again && p.job.Kind != "update" && p.gone.Err() == nil {
+			p.again = true
+			h.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(p.job)
+			return
+		}
+	}
 	h.mu.Unlock()
 	for {
 		select {
@@ -536,6 +552,9 @@ func (h *Hub) rollout(group string, next Applied, takeover []string) (err error)
 			continue
 		}
 		rep := h.links[m.ID].report
+		if g := next.State.group(group); g.SharedAddress != "" && rep.Share == nil {
+			err = fmt.Errorf("%s runs an older hadeck that can't share an address. Update it on the Updates page first", m.Name)
+		}
 		t := target{m.ID, m.Name, bundleFor(&next, group, rep.Env), slices.Contains(takeover, m.ID)}
 		targets = append(targets, t)
 		ro.Machines = append(ro.Machines, RolloutStep{m.ID, "testing"})
@@ -779,20 +798,21 @@ func (h *Hub) groupStatus(st State) (map[string]GroupStatus, error) {
 }
 
 type MachineStatus struct {
-	ID       string     `json:"id"`
-	Name     string     `json:"name"`
-	Group    string     `json:"group"`
-	State    string     `json:"state"` // current, behind, failed, takeover, stopped, idle, offline
-	Error    string     `json:"error"`
-	Output   string     `json:"output"`
-	Seen     *time.Time `json:"seen"`
-	Version  string     `json:"version"`
-	Platform string     `json:"platform"`
-	Mode     string     `json:"mode"`
-	Config   string     `json:"config"`
-	CanCheck bool       `json:"canCheck"`
-	Disk     string     `json:"disk"`
-	Live     LiveStatus `json:"live"`
+	ID       string       `json:"id"`
+	Name     string       `json:"name"`
+	Group    string       `json:"group"`
+	State    string       `json:"state"` // current, behind, failed, takeover, stopped, idle, offline
+	Error    string       `json:"error"`
+	Output   string       `json:"output"`
+	Seen     *time.Time   `json:"seen"`
+	Version  string       `json:"version"`
+	Platform string       `json:"platform"`
+	Mode     string       `json:"mode"`
+	Config   string       `json:"config"`
+	CanCheck bool         `json:"canCheck"`
+	Disk     string       `json:"disk"`
+	Share    *ShareStatus `json:"share"`
+	Live     LiveStatus   `json:"live"`
 }
 
 func (h *Hub) machineStatus() []MachineStatus {
@@ -806,7 +826,7 @@ func (h *Hub) machineStatus() []MachineStatus {
 			r := l.report
 			seen := l.seen
 			s.Seen, s.Version, s.Platform, s.Mode, s.Config = &seen, r.Version, r.OS+"/"+r.Arch, r.Mode, r.Config
-			s.CanCheck, s.Disk, s.Live = r.CanCheck, r.Disk, r.Live
+			s.CanCheck, s.Disk, s.Live, s.Share = r.CanCheck, r.Disk, r.Live, r.Share
 			s.Live.Backends = nil
 			if _, ok := applied[m.Group]; !ok {
 				applied[m.Group], _ = h.store.applied(m.Group)

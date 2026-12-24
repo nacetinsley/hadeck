@@ -62,6 +62,8 @@ type Report struct {
 	Running  string     `json:"running"` // ID of the config on disk
 	Live     LiveStatus `json:"live"`
 
+	Share *ShareStatus `json:"share"` // nil: this agent is too old for it
+
 	CanUpdate  bool   `json:"canUpdate"`
 	UpdateNote string `json:"updateNote"` // why the last update was undone
 }
@@ -78,6 +80,7 @@ type credentials struct {
 type Agent struct {
 	dir      string
 	ctl      *Control
+	share    *Sharer
 	acmeAddr string
 	cred     credentials
 	shared   bool       // runs inside the controller's process
@@ -95,6 +98,7 @@ func newAgent(o options) *Agent {
 	}
 	a := &Agent{dir: o.data, acmeAddr: o.acmeAddr, ctl: &Control{Mode: o.mode, Bin: o.bin, Config: o.config,
 		Socket: filepath.Join(o.data, "haproxy.sock"), ReloadCmd: o.reloadCmd, CheckCmd: o.checkCmd}}
+	a.share = newSharer(o.mode, o.data)
 	// Shown to visitors when no certificate matches; HAProxy also needs at
 	// least one to open the HTTPS port.
 	if err := ensureSelfSigned(a.path("certs", "_default.pem"), []string{"hadeck.invalid"}); err != nil {
@@ -200,6 +204,7 @@ func (a *Agent) run(acmeListen string) error {
 		if err := a.ctl.startSupervised(); err != nil {
 			return err
 		}
+		go a.share.supervise()
 	}
 	if ln, err := net.Listen("tcp", acmeListen); err != nil {
 		log.Printf("agent: can't answer certificate checks: %v", err)
@@ -293,6 +298,10 @@ func (a *Agent) report() Report {
 	defer a.mu.Unlock()
 	kind, cur := a.diskState()
 	r.Disk = kind
+	r.Share = &ShareStatus{}
+	if kind == "ours" {
+		r.Share = a.share.status(cur)
+	}
 	switch kind {
 	case "ours":
 		r.Running = idOf(cur)
@@ -371,6 +380,9 @@ func (a *Agent) do(j Job) Result {
 	case "check":
 		a.mu.Lock()
 		defer a.mu.Unlock()
+		if _, err := a.share.plan(j.Bundle.Cfg); err != nil {
+			return fail(err, "")
+		}
 		if out, err := a.check(j.Bundle); err != nil {
 			return fail(errors.New("HAProxy rejected this configuration"), out)
 		} else {
@@ -436,6 +448,9 @@ func (a *Agent) apply(b Bundle, takeover bool) (string, error) {
 	if !strings.HasPrefix(b.Cfg, header) || idOf(b.Cfg) != b.ID || !intact(b.Cfg, certPrint(b.Certs)) {
 		return "", errors.New("the configuration arrived damaged")
 	}
+	if _, err := a.share.plan(b.Cfg); err != nil {
+		return "", err
+	}
 	kind, old := a.diskState()
 	if (kind == "foreign" || kind == "modified") && !takeover {
 		return "", errors.New("this machine has a configuration hadeck didn't write; confirm replacing it first")
@@ -479,13 +494,20 @@ func (a *Agent) install(cfg string, certs map[string]string) (string, error) {
 	if err := writeFile(a.ctl.Config, []byte(cfg), 0o600); err != nil {
 		return "", err
 	}
-	return a.ctl.reload()
+	out, err := a.ctl.reload()
+	if err == nil {
+		err = a.share.apply(cfg)
+	}
+	return out, err
 }
 
 func (a *Agent) restore(s snapshot) error {
 	if !s.Exists {
 		os.Remove(a.ctl.Config)
 		a.ctl.halt()
+		if err := a.share.apply(""); err != nil {
+			return err
+		}
 		return writeCerts(a.path("certs"), s.Certs)
 	}
 	if _, err := a.install(s.Cfg, s.Certs); err != nil {

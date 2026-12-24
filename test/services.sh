@@ -46,12 +46,23 @@ tok=$(api POST join -d "{\"group\":\"main\"}" | sed "s/.*\"token\":\"\([^\"]*\).
 echo "ok   agent installs HAProxy and joins"
 want "machine is connected" "api GET state | grep -q haproxy.cfg"
 site 8443 true
+# The other test machine is on the same network, so each needs its own.
+me=$(hostname -i | sed "s/ .*//"); vip=${me%.*}.$((${me##*.} + 100))
+share() { g=$(api GET state | sed "s/.*\"groups\":\[\({[^}]*}\).*/\1/; s/\"sharedAddress\":\"[^\"]*\"/\"sharedAddress\":\"$1\"/"); api PUT groups/main -d "$g" >/dev/null; api POST apply -d "{\"groups\":[\"main\"]}" >/dev/null; }
+share $vip
+want "takes the shared address" "ip addr | grep -q \"inet $vip/\" && api GET state | grep -q \"\\\"holds\\\":true\""
+want "website is served on the shared address" "curl -s -H \"Host: t.test\" http://$vip/ | grep -q hadeck"
 /b/hadeck install agent > /tmp/out3 2>&1 && /b/hadeck install controller >> /tmp/out3 2>&1 || { cat /tmp/out3; exit 1; }
 want "still connected after upgrading in place" "api POST login -d \"{\\\"password\\\":\\\"longenough1\\\"}\"; sleep 6; api GET state | grep -q \"\\\"state\\\":\\\"current\\\"\""
 info() { api GET updates; }
 # t.test is served by the controller, which restarts, so what counts is that
 # HAProxy itself answers every time (404 for a name it does not know).
 pids() { pidof haproxy | tr " " "\n" | sort | tr "\n" " "; }
+ip addr | grep -q "inet $vip/" && echo "ok   keeps the shared address while hadeck restarts" || { echo "FAIL lost the shared address"; exit 1; }
+share ""
+want "gives the shared address back" "! ip addr | grep -q \"inet $vip/\" && [ ! -e /etc/keepalived/keepalived.conf ]"
+share $vip
+want "takes it again" "ip addr | grep -q \"inet $vip/\""
 before=$(pids)
 (while [ ! -f /tmp/stop ]; do [ "$(curl -s -m 2 -o /dev/null -w "%{http_code}" -H "Host: other.test" http://127.0.0.1/)" = 404 ] || echo miss; sleep .1; done > /tmp/misses) &
 (while [ ! -f /tmp/stop ]; do curl -s -m 2 -o /dev/null -H "Host: t.test" http://127.0.0.1/ || echo "exit $?"; sleep .2; done > /tmp/slow) &
@@ -70,6 +81,7 @@ touch /tmp/stop; sleep 2; echo "     requests waiting on the restarting controll
 [ ! -s /tmp/misses ] && [ "$(pids)" = "$before" ] && echo "ok   HAProxy kept answering through every update and never restarted" || { echo "FAIL website missed $(wc -l < /tmp/misses) requests"; exit 1; }
 hadeck uninstall > /tmp/out4 2>&1
 want "HAProxy keeps serving after uninstall" "curl -s -o /dev/null -w %{http_code} -H \"Host: t.test\" http://127.0.0.1/ | grep -q 50"
+sleep 6; ip addr | grep -q "inet $vip/" && ! grep -q track_script /etc/keepalived/keepalived.conf && echo "ok   keeps the shared address after uninstall" || { echo "FAIL shared address after uninstall"; exit 1; }
 echo "all passed"'
 machine() { # name, image, setup, init
   printf 'FROM %s\nRUN %s\nSTOPSIGNAL SIGRTMIN+3\nCMD ["%s"]\n' "$2" "$3" "$4" | docker build -q -t "hadeck-test:$1" - >/dev/null || return 1
@@ -78,7 +90,7 @@ machine() { # name, image, setup, init
   sleep 4
   docker exec "hadeck-svc-$1" sh -c "$svc" 2>&1
   r=$?
-  [ $r = 0 ] || docker exec "hadeck-svc-$1" sh -c 'journalctl -n 30 --no-pager 2>/dev/null; tail -20 /var/log/hadeck*.log 2>/dev/null'
+  [ $r = 0 ] || docker exec "hadeck-svc-$1" sh -c 'curl -sk -b /tmp/j https://127.0.0.1:8443/api/state | grep -o "\"error\":\"[^\"][^}]*"; ip addr | grep inet; journalctl -n 30 --no-pager 2>/dev/null; tail -20 /var/log/hadeck*.log 2>/dev/null'
   docker rm -fv "hadeck-svc-$1" >/dev/null; return $r
 }
 image() {
@@ -98,8 +110,8 @@ api GET updates | grep -q "set up with" && echo "ok   says it cannot update itse
   docker rm -fv hadeck-svc-img >/dev/null; return $r
 }
 mkdir -p build
-machine systemd debian:13 'apt-get update -qq && apt-get install -y -qq systemd systemd-sysv curl ca-certificates' /sbin/init > build/svc-systemd.log 2>&1 &
-machine openrc alpine:3 "apk add -q openrc curl ca-certificates && sed -i 's/^tty/#tty/' /etc/inittab" /sbin/init > build/svc-openrc.log 2>&1 &
+machine systemd debian:13 'apt-get update -qq && apt-get install -y -qq systemd systemd-sysv procps curl ca-certificates keepalived iproute2' /sbin/init > build/svc-systemd.log 2>&1 &
+machine openrc alpine:3 "apk add -q openrc curl ca-certificates keepalived iproute2 && sed -i 's/^tty/#tty/' /etc/inittab" /sbin/init > build/svc-openrc.log 2>&1 &
 image > build/svc-image.log 2>&1 &
 wait
 bad=0

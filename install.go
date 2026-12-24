@@ -262,6 +262,9 @@ func uninstall() {
 		}
 		os.Remove(file)
 	}
+	if newSharer(detectMode(), "").leave() {
+		fmt.Println("keepalived keeps running too, but no longer checks HAProxy. The shared address only moves if the whole machine stops.")
+	}
 	os.Remove(binPath)
 	fmt.Println("hadeck's services are removed. HAProxy keeps running with its current configuration.")
 	fmt.Println("Data is kept in " + dataDir("controller") + " and " + dataDir("agent") + ". HAProxy uses the certificates in the second one.")

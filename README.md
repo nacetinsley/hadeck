@@ -111,6 +111,26 @@ The Services page passes a TCP port on to your servers, for things that aren't w
 
 UDP and ranges of ports aren't supported.
 
+## Shared address
+
+Two or more machines at one location can share an extra IP address. One of them has it, and another takes it over within seconds if that machine stops, or if HAProxy on it does. Visitors only need to know the shared address.
+
+1. **Install keepalived** on every machine at the location, for example with `apt install keepalived`. The Docker image includes it.
+2. **Choose a free IPv4 address** in the machines' own network, outside the range your router hands out.
+3. **Enter it** under "Shared address" in the location's settings, then apply.
+4. **Point your DNS or port forwarding at it.** The Locations page shows which machine has it.
+
+- The address stays where it is when the first machine comes back, so visitors aren't interrupted a second time.
+- Connections that are open during a takeover are cut, and have to be made again.
+- Put the machines on different hardware. Two containers on one host both stop with it.
+- It protects against losing a HAProxy machine, not the servers behind it or the whole location.
+- The machines find each other by VRRP (IP protocol 112, to 224.0.0.18). Firewalls between them must let it through, and most cloud providers don't.
+- If something else on the network uses keepalived or VRRP, its virtual router ID must differ from the last number of the shared address.
+- In Docker, the container needs `--cap-add NET_ADMIN` and the host's network (`--network host`).
+- hadeck writes `/etc/keepalived/keepalived.conf`, and doesn't touch one it didn't write.
+
+It needs Linux with systemd or OpenRC, or the Docker image.
+
 ## Protecting a website
 
 Under "Who can visit" on a website's page:
@@ -129,6 +149,7 @@ Under Settings, "Email alerts" sends an email when:
 - a machine isn't connected to the controller, or HAProxy isn't running on it
 - a machine can't take the latest configuration, or its `haproxy.cfg` was changed outside hadeck
 - a certificate couldn't be issued or renewed, or is about to expire
+- no machine has the location's shared address, or several do at once
 
 Each problem is reported once, after it has lasted as long as you choose, and again when it's fixed. Problems that start together share an email. Changes to these settings take effect at once, without applying.
 
@@ -143,7 +164,7 @@ The controller sends the emails, so it can't report that it's down itself or has
 - Whoever can publish releases to the GitHub project chooses what the Updates page offers. Checksums catch damaged files, not a compromised GitHub account.
 - Agents do what the controller says, and they run as root to manage HAProxy. Whoever controls the controller controls those machines.
 - hadeck owns `haproxy.cfg` on the machines it manages. An existing file is backed up to `/var/lib/hadeck-agent/backups` and only replaced after you confirm. For anything the forms don't cover, use "Extra HAProxy configuration" in a location's settings.
-- There is no failover between machines. Use keepalived or DNS for that.
+- There is no automatic switch from one location to another. Use DNS for that.
 - Servers named only in `/etc/hosts` can be dropped after about 20 days without a reload. Use their IP address, or put the name in DNS.
 - On SELinux systems such as Fedora and RHEL, HAProxy may be refused access to `/var/lib/hadeck-agent`. That hasn't been tested.
 - Forgot the password? Run `hadeck reset-password` on the controller.

@@ -156,6 +156,7 @@ func main() {
 		a := newAgent(o)
 		go func() { log.Fatal(a.run(o.acmeListen)) }()
 		waitForStop()
+		a.share.halt()
 		a.ctl.stopSupervised()
 	case "join":
 		o := parseOptions(cmd, args)
@@ -166,6 +167,10 @@ func main() {
 			log.Fatal(err)
 		}
 		fmt.Println("Joined. Start \"hadeck agent\" to begin.")
+	case "alive": // run by keepalived
+		if len(args) != 1 || !alive(args[0]) {
+			os.Exit(1)
+		}
 	case "install":
 		install(args)
 	case "uninstall":
@@ -290,6 +295,7 @@ func controller(o options) {
 	time.AfterFunc(5*time.Second, proved) // both ports are open and nothing has failed
 	waitForStop()
 	if local != nil {
+		local.share.halt()
 		local.ctl.stopSupervised()
 	}
 }
