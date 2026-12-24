@@ -64,6 +64,7 @@ want "controller and machine update to 0.3.0, still signed in" "api GET updates 
 [ "$(haproxies)" = "$before" ] || trouble "HAProxy never restarted"
 echo "ok   HAProxy never restarted"
 service hadeck_agent restart >/dev/null 2>&1; service hadeck restart >/dev/null 2>&1
+want "sign in after a restart" "api POST login -d '{\"password\":\"longenough1\"}' | grep -q true"
 want "both services restart" "service hadeck status && service hadeck_agent status && sleep 6 && api GET state | grep -q '\"state\":\"current\"'"
 hadeck uninstall > /tmp/out4 2>&1
 want "HAProxy keeps serving after uninstall" "curl -s -o /dev/null -w '%{http_code}' -H 'Host: t.test' http://127.0.0.1/ | grep -q 50"
