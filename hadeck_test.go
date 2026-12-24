@@ -449,7 +449,7 @@ func TestLostJobIsSentAgain(t *testing.T) {
 	}
 }
 
-func TestLocationNamesStayInTheirFolder(t *testing.T) {
+func TestNamesStayInTheirFolder(t *testing.T) {
 	store, err := openStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -461,6 +461,21 @@ func TestLocationNamesStayInTheirFolder(t *testing.T) {
 		if store.setApplied(id, Applied{}) == nil {
 			t.Errorf("wrote a file for %q", id)
 		}
+	}
+	for _, id := range []string{"../secrets", "auto_../x", "a/b", ""} {
+		if writeCert(store.path("certs"), id, nil) == nil {
+			t.Errorf("wrote a certificate for %q", id)
+		}
+		if store.recordVersion(Version{ID: id}) == nil {
+			t.Errorf("wrote a version for %q", id)
+		}
+	}
+	h, err := newHub(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.programFor("x/../../", "y"); err == nil || !strings.Contains(err.Error(), "valid program name") {
+		t.Error(err)
 	}
 	if a, err := store.applied("main"); a != nil || err != nil {
 		t.Error("a location without a configuration is fine", err)

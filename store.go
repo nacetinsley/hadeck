@@ -131,13 +131,22 @@ func (s *Store) update(fn func(*State) error) error {
 	return writeJSON(s.path("state.json"), st)
 }
 
+// appliedPath is where a location's applied state is kept.
+func (s *Store) appliedPath(group string) (string, error) {
+	if !reID.MatchString(group) {
+		return "", fmt.Errorf("location ID %q is not valid", group)
+	}
+	return s.path("applied", group+".json"), nil
+}
+
 // applied returns nil if nothing was ever applied to the location.
 func (s *Store) applied(group string) (*Applied, error) {
-	if !reID.MatchString(group) { // it becomes a file name
-		return nil, fmt.Errorf("location ID %q is not valid", group)
+	path, err := s.appliedPath(group)
+	if err != nil {
+		return nil, err
 	}
 	var a Applied
-	err := readJSON(s.path("applied", group+".json"), &a)
+	err = readJSON(path, &a)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -151,13 +160,17 @@ func (s *Store) applied(group string) (*Applied, error) {
 }
 
 func (s *Store) setApplied(group string, a Applied) error {
-	if !reID.MatchString(group) {
-		return fmt.Errorf("location ID %q is not valid", group)
+	path, err := s.appliedPath(group)
+	if err != nil {
+		return err
 	}
-	return writeJSON(s.path("applied", group+".json"), a)
+	return writeJSON(path, a)
 }
 
 func (s *Store) recordVersion(v Version) error {
+	if !reHistory.MatchString(v.ID) {
+		return fmt.Errorf("version ID %q is not valid", v.ID)
+	}
 	if err := writeJSON(s.path("history", v.ID+".json"), v); err != nil {
 		return err
 	}

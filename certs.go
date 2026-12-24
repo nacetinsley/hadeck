@@ -129,6 +129,13 @@ func (s *Store) certsFor(st State, group string) (map[string]string, error) {
 	return out, nil
 }
 
+func writeCert(dir, id string, pem []byte) error {
+	if !reCertID.MatchString(id) {
+		return fmt.Errorf("certificate ID %q is not valid", id)
+	}
+	return writeFile(filepath.Join(dir, id+".pem"), pem, 0o600)
+}
+
 // saveUploaded checks that certificate and key belong together and stores them
 // as the single PEM file HAProxy expects.
 func saveUploaded(dir, certPEM, keyPEM string) (string, error) {
@@ -170,7 +177,7 @@ func saveUploaded(dir, certPEM, keyPEM string) (string, error) {
 		name = leaf.DNSNames[0]
 	}
 	id := slug(strings.Replace(name, "*", "wildcard", 1))
-	return id, writeFile(filepath.Join(dir, id+".pem"), append(certs, key...), 0o600)
+	return id, writeCert(dir, id, append(certs, key...))
 }
 
 func selfSigned(names []string, days int) ([]byte, error) {

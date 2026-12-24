@@ -246,7 +246,7 @@ func (m *acmeManager) obtain(s Settings, site Site, groups []string) error {
 		return err
 	}
 	out = append(out, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: k})...)
-	return writeFile(m.hub.store.path("certs", autoPrefix+site.ID+".pem"), out, 0o600)
+	return writeCert(m.hub.store.path("certs"), autoPrefix+site.ID, out)
 }
 
 func (m *acmeManager) authorize(ctx context.Context, c *acme.Client, url, method string, groups []string) error {

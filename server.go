@@ -155,7 +155,10 @@ func (s *WebServer) routes() http.Handler {
 		err := s.edit(func(st *State) error {
 			id = freeID(in.Name, func(id string) bool {
 				// A deleted location's saved state must not leak into a new one.
-				_, err := os.Stat(s.hub.store.path("applied", id+".json"))
+				path, err := s.hub.store.appliedPath(id)
+				if err == nil {
+					_, err = os.Stat(path)
+				}
 				return st.group(id) != nil || err == nil
 			})
 			st.Groups = append(st.Groups, newGroup(id, in.Name))
@@ -184,7 +187,6 @@ func (s *WebServer) routes() http.Handler {
 			return nil, bad("Move or remove this location's machines first")
 		}
 		err := s.edit(func(st *State) error {
-			// Also keeps anything but a real ID out of the file name below.
 			if st.group(id) == nil {
 				return httpError{404, "That location no longer exists"}
 			}
@@ -197,8 +199,12 @@ func (s *WebServer) routes() http.Handler {
 			st.Groups = slices.DeleteFunc(st.Groups, func(g Group) bool { return g.ID == id })
 			return nil
 		})
+		if err != nil {
+			return nil, err
+		}
+		path, err := s.hub.store.appliedPath(id)
 		if err == nil {
-			os.Remove(s.hub.store.path("applied", id+".json"))
+			os.Remove(path)
 		}
 		return nil, err
 	})

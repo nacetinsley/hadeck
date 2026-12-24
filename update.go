@@ -387,6 +387,9 @@ func (h *Hub) programFor(goos, arch string) ([]byte, string, error) {
 	h.relMu.Lock()
 	defer h.relMu.Unlock()
 	name := programName(goos, arch)
+	if !reProgram.MatchString(name) {
+		return nil, "", fmt.Errorf("%q is not a valid program name", name)
+	}
 	if r := h.release(); r != nil && r.Version == version && r.Files[name] != "" {
 		b, err := os.ReadFile(h.store.path("program", name))
 		return b, r.Files[name], err

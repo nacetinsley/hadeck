@@ -351,10 +351,7 @@ func (a *Agent) readCerts() map[string]string {
 
 func writeCerts(dir string, certs map[string]string) error {
 	for id, pem := range certs {
-		if !reCertID.MatchString(id) {
-			return fmt.Errorf("certificate ID %q is not valid", id)
-		}
-		if err := writeFile(filepath.Join(dir, id+".pem"), []byte(pem), 0o600); err != nil {
+		if err := writeCert(dir, id, []byte(pem)); err != nil {
 			return err
 		}
 	}
