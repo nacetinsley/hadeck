@@ -99,8 +99,19 @@ What has been tested: see "Testing" below. FreeBSD, macOS and Windows builds com
 | 8444 | Agents connecting to the controller | Your HAProxy machines |
 | 80, 443 | Websites | Visitors |
 
+## Protecting a website
+
+Under "Who can visit" on a website's page:
+
+- **Ask for a name and password.** The browser asks before showing anything, and the password isn't passed on to your server. Use it with HTTPS. Apps that sign in with an `Authorization` header of their own won't work behind it.
+- **Limit how many requests each visitor can make.** Visitors over the limit get "Too many requests" (429), and wrong passwords count too. IPv6 visitors are counted by /64 network. Each machine counts separately, and applying changes starts the count again.
+- **Only allow these addresses.**
+
+If a proxy or CDN such as Cloudflare is in front, list its addresses under "Trusted proxies" in the location's settings. Otherwise all visitors share a few addresses, and one limit.
+
 ## Good to know
 
+- Website passwords are stored as SHA-512 hashes with few rounds, because HAProxy checks them on every request. Use long ones that aren't used anywhere else.
 - The controller holds every private key and the Cloudflare token. Back up `/var/lib/hadeck` and protect it.
 - Whoever can publish releases to the GitHub project chooses what the Updates page offers. Checksums catch damaged files, not a compromised GitHub account.
 - Agents do what the controller says, and they run as root to manage HAProxy. Whoever controls the controller controls those machines.

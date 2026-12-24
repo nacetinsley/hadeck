@@ -206,6 +206,29 @@ function serversEditor(pool) {
   }), h("div", 0, h("button", { type: "button", onclick: () => { pool.servers.push(newServer()); draw(); box.querySelectorAll(".server > input:first-child")[pool.servers.length - 1].focus(); } }, "Add server")));
   draw(); return box;
 }
+function usersEditor(s) {
+  const box = h("div.form");
+  const draw = () => box.replaceChildren(
+    h("label.check", 0, h("input", { type: "checkbox", checked: s.users.length > 0, onchange: e => { s.users = e.target.checked ? [{ name: "", password: "", hash: "" }] : []; draw(); box.querySelector(e.target.checked ? ".user > input" : "input").focus(); } }),
+      h("span", 0, "Ask for a name and password", h("small.muted", 0, h("br"), "The browser asks before showing anything. Apps and devices that sign in to this website by themselves may stop working."))),
+    ...(s.users.length ? [h("fieldset", 0, h("legend", 0, "Who can sign in"), ...s.users.map((u, i) => h("div.user", 0,
+      h("input", { placeholder: "Name", "aria-label": "Name", autocomplete: "off", spellcheck: "false", required: true, value: u.name, oninput: e => u.name = e.target.value }),
+      h("input", { placeholder: u.hash ? "Password is set. Type to change it" : "Password, at least 8 characters", "aria-label": "Password", autocomplete: "off", spellcheck: "false", minlength: "8", required: !u.hash, value: u.password || "", oninput: e => u.password = e.target.value }),
+      s.users.length > 1 && h("button.link.danger", { type: "button", "aria-label": "Remove " + (u.name || "person " + (i + 1)), onclick: () => { s.users.splice(i, 1); draw(); } }, "Remove"))),
+      h("div", 0, h("button", { type: "button", onclick: () => { s.users.push({ name: "", password: "", hash: "" }); draw(); [...box.querySelectorAll(".user > input:first-child")].at(-1).focus(); } }, "Add person"))),
+      (s.tls === "off" || !s.redirectHttps) && h("div.note", 0, h("p", 0, s.tls === "off" ? "Without HTTPS, passwords can be read by others on the network." : "Turn on “Send HTTP visitors to HTTPS” above, or passwords can be sent without encryption."))] : []).filter(Boolean));
+  draw(); return Object.assign(box, { draw });
+}
+function limitEditor(s) {
+  const box = h("div.form");
+  const draw = () => box.replaceChildren(...[
+    h("label.check", 0, h("input", { type: "checkbox", checked: s.limitRequests > 0, onchange: e => { [s.limitRequests, s.limitSeconds] = e.target.checked ? [100, 10] : [0, 0]; draw(); box.querySelector("input").focus(); } }),
+      h("span", 0, "Limit how many requests each visitor can make", h("small.muted", 0, h("br"), "Slows down password guessing and badly behaved bots."))),
+    s.limitRequests > 0 && h("div.two", 0, input(s, "limitRequests", "Requests", { type: "number", min: "1", max: "1000000", required: true }),
+      input(s, "limitSeconds", "In this many seconds", { type: "number", min: "1", max: "3600", required: true })),
+    s.limitRequests > 0 && h("p.small.muted", 0, "One page can take dozens of requests. Visitors over the limit see “Too many requests” until they slow down. People who share an internet connection count as one visitor, and each machine counts separately. If a proxy or CDN is in front, add it to Trusted proxies in the location's settings, or everyone counts as one visitor.")].filter(Boolean));
+  draw(); return box;
+}
 const poolOptions = pool => [
   select(pool, "balance", "With several servers", [["roundrobin", "Take turns"], ["leastconn", "Send to the least busy"], ["source", "Keep each visitor address on one server"], ["first", "Fill the first server, then the next"]]),
   check(pool, "sticky", "Keep each visitor on the same server", { hint: "Uses a cookie. Needed by apps that store sign-ins on one server." }),
@@ -216,27 +239,30 @@ const poolOptions = pool => [
 pages.website = (main, id) => {
   const isNew = id === "new", src = S.state.sites.find(s => s.id === id);
   if (!isNew && !src) { main.replaceChildren(h("p", 0, "That website no longer exists."), h("a", { href: "#/websites" }, "All websites")); return; }
-  const s = isNew ? { name: "", domains: [], groups: [filter.group || S.state.groups[0].id], status: "live", kind: "proxy", tls: "acme", redirectHttps: true, hsts: false, allow: [], redirectTo: "", redirectKeep: true, redirectCode: 302, pool: newPool(), paths: [] } : structuredClone(src);
+  const s = isNew ? { name: "", domains: [], groups: [filter.group || S.state.groups[0].id], status: "live", kind: "proxy", tls: "acme", redirectHttps: true, hsts: false, allow: [], users: [], limitRequests: 0, limitSeconds: 0, redirectTo: "", redirectKeep: true, redirectCode: 302, pool: newPool(), paths: [] } : structuredClone(src);
   if (!s.pool.servers.length) s.pool.servers.push(newServer());
-  s.redirectCode ||= 302;
-  const slot = h("div"), dest = h("div.form"), secure = h("div.form"), paths = h("div.form");
+  s.redirectCode ||= 302; s.users ||= []; s.limitRequests ||= 0;
+  const slot = h("div"), dest = h("div.form"), secure = h("div.form"), paths = h("div.form"), protect = h("div.form");
+  let users;
+  const drawProtect = () => protect.replaceChildren(h("h2", 0, "Who can visit"), ...(s.kind === "proxy" ? [users = usersEditor(s), limitEditor(s)] : []),
+    area(s, "allow", "Only allow these addresses", { placeholder: "192.168.0.0/16", hint: "One address or range per line. Leave empty to allow everyone." }));
   const drawPaths = () => paths.replaceChildren(...s.paths.map((p, i) => h("div.path", 0,
     h("div.head", 0, h("h3", 0, "Path rule"), h("button.link.danger", { type: "button", onclick: () => { s.paths.splice(i, 1); drawPaths(); } }, "Remove")),
     input(p, "path", "Addresses starting with", { placeholder: "/api", required: true }), check(p, "strip", "Remove this part before passing the request on"),
     serversEditor(p.pool), h("details", 0, h("summary", 0, "More options"), h("div.form", 0, poolOptions(p.pool))))),
     h("div", 0, h("button", { type: "button", onclick: () => { s.paths.push({ path: "", strip: false, pool: newPool() }); drawPaths(); } }, "Send a path elsewhere")));
   const drawDest = () => { dest.replaceChildren(
-    select(s, "kind", "What should it do?", [["proxy", "Send visitors to my servers"], ["redirect", "Redirect to another address"]], { onchange: drawDest }),
+    select(s, "kind", "What should it do?", [["proxy", "Send visitors to my servers"], ["redirect", "Redirect to another address"]], { onchange: () => { drawDest(); drawProtect(); } }),
     ...(s.kind === "proxy" ? [serversEditor(s.pool), paths] : [
       input(s, "redirectTo", "Redirect to", { placeholder: "https://example.com", required: true }), check(s, "redirectKeep", "Keep the page address", { hint: "/page goes to https://example.com/page" }),
       select(s, "redirectCode", "Type", [[302, "Temporary (302)"], [301, "Permanent (301)"], [307, "Temporary, keep method (307)"], [308, "Permanent, keep method (308)"]])])); drawPaths(); };
-  const drawTLS = () => { const a = S.acme[s.id], set = S.state.settings; secure.replaceChildren(...[
+  const drawTLS = () => { users?.draw(); const a = S.acme[s.id], set = S.state.settings; secure.replaceChildren(...[
     select(s, "tls", "HTTPS", [["acme", "Free certificate, checked over port 80"], ["acme-dns", "Free certificate, checked through Cloudflare DNS"], ["cert", "Use a certificate I added"], ["off", "No HTTPS"]], { onchange: drawTLS,
       hint: { acme: "The domains must point here, and port 80 must be reachable from the internet.", "acme-dns": "Also covers wildcards and internal websites.", cert: "The certificate is chosen by domain from the Certificates page.", off: "Visitors connect without encryption." }[s.tls] }),
     s.tls.startsWith("acme") && !set.acmeAgree && h("div.note", 0, h("p", 0, "Accept the certificate authority's terms in ", h("a", { href: "#/settings" }, "Settings"), " before applying, or no certificate will be issued.")),
     s.tls === "acme-dns" && !S.cloudflare && h("div.note", 0, h("p", 0, "Add a Cloudflare API token in ", h("a", { href: "#/settings" }, "Settings"), " first.")),
     !isNew && a?.error && s.tls.startsWith("acme") && h("div.note.error", 0, h("p", 0, "The last attempt failed: " + a.error), h("div", 0, h("button", { type: "button", onclick: e => act(e.target, slot, async () => { await api("POST", "acme/" + s.id); toast("Trying again"); }) }, "Try again now"))),
-    s.tls !== "off" && check(s, "redirectHttps", "Send HTTP visitors to HTTPS"),
+    s.tls !== "off" && check(s, "redirectHttps", "Send HTTP visitors to HTTPS", { onchange: () => users?.draw() }),
     s.tls !== "off" && check(s, "hsts", "Tell browsers to always use HTTPS", { hint: "Browsers remember this for a year, so turn it on once HTTPS works." })].filter(Boolean)); };
   const groups = () => h("fieldset", 0, h("legend", 0, "Locations"), S.state.groups.map(g => h("label.check", 0, h("input", { type: "checkbox", checked: s.groups.includes(g.id), onchange: e => s.groups = e.target.checked ? [...s.groups, g.id] : s.groups.filter(x => x !== g.id) }), g.name)));
   const save = e => { e.preventDefault(); act(e.submitter, slot, async () => {
@@ -244,16 +270,15 @@ pages.website = (main, id) => {
     if (body.kind === "redirect") { body.pool = { ...newPool(), servers: [] }; body.paths = []; }
     await api(isNew ? "POST" : "PUT", "sites" + (isNew ? "" : "/" + id), body); await refresh(); toast("Saved. It goes live when you apply."); location.hash = "#/websites";
   }); };
-  drawDest(); drawTLS();
+  drawDest(); drawProtect(); drawTLS();
   main.replaceChildren(h("h1", 0, isNew ? "Add website" : src.name), h("form.form", { onsubmit: save },
     h("section.panel.pad", 0,
       area(s, "domains", "Domains", { placeholder: "example.com\nwww.example.com", required: true, hint: "One per line. *.example.com matches every name directly or further below it." }),
       input(s, "name", "Name", { hint: "Optional. Shown in this interface only." }),
       S.state.groups.length > 1 && groups(),
       select(s, "status", "Status", [["live", "Live"], ["maintenance", "Show a maintenance page"], ["off", "Turned off"]])),
-    h("section.panel.pad", 0, dest), h("section.panel.pad", 0, secure),
-    h("section.panel.pad", 0, h("details", 0, h("summary", 0, "More options"), h("div.form", 0,
-      area(s, "allow", "Only allow these addresses", { placeholder: "192.168.0.0/16", hint: "One address or range per line. Leave empty to allow everyone." }), poolOptions(s.pool)))),
+    h("section.panel.pad", 0, dest), h("section.panel.pad", 0, secure), h("section.panel.pad", 0, protect),
+    h("section.panel.pad", 0, h("details", 0, h("summary", 0, "More options"), h("div.form", 0, poolOptions(s.pool)))),
     slot, h("div.row", 0, h("button.primary", 0, "Save website"), h("a.button", { href: "#/websites" }, "Cancel"),
       !isNew && h("button.danger", { type: "button", onclick: () => confirmThen("Delete " + src.name + "?", "It stays live until you apply the change.", "Delete website", async () => { await api("DELETE", "sites/" + id); location.hash = "#/websites"; }) }, "Delete website"))));
 };

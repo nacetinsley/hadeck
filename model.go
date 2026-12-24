@@ -51,6 +51,9 @@ type Site struct {
 	RedirectHTTPS bool     `json:"redirectHttps"`
 	HSTS          bool     `json:"hsts"`
 	Allow         []string `json:"allow"`
+	Users         []User   `json:"users"`         // empty: no password needed
+	LimitRequests int      `json:"limitRequests"` // per visitor address; 0: no limit
+	LimitSeconds  int      `json:"limitSeconds"`
 
 	RedirectTo   string `json:"redirectTo"`
 	RedirectKeep bool   `json:"redirectKeep"`
@@ -58,6 +61,14 @@ type Site struct {
 
 	Pool  Pool   `json:"pool"`
 	Paths []Path `json:"paths"`
+}
+
+// User may open a password-protected website. Password only ever arrives from
+// the form: normalize turns it into Hash and forgets it.
+type User struct {
+	Name     string `json:"name"`
+	Password string `json:"password,omitempty"`
+	Hash     string `json:"hash"`
 }
 
 type Path struct {
@@ -124,6 +135,8 @@ var (
 	reLabel  = regexp.MustCompile(`^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$`)
 	rePath   = regexp.MustCompile(`^/[A-Za-z0-9/_.~-]*$`)
 	reEmail  = regexp.MustCompile(`^[^\s@"'\\]+@[^\s@"'\\]+$`)
+	reUser   = regexp.MustCompile(`^[A-Za-z0-9._@+-]{1,64}$`)
+	reHash   = regexp.MustCompile(`^\$6\$rounds=[0-9]{4,6}\$[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{86}$`)
 	reNonID  = regexp.MustCompile(`[^a-z0-9]+`)
 	balances = map[string]bool{"roundrobin": true, "leastconn": true, "source": true, "first": true}
 	// Words that open a new HAProxy section; not allowed inside a backend.
@@ -375,8 +388,12 @@ func (s *Site) normalize() error {
 		}
 		s.Pool.normalizeEmpty()
 		s.Paths = []Path{}
+		s.Users, s.LimitRequests, s.LimitSeconds = []User{}, 0, 0
 	case "", "proxy":
 		s.Kind = "proxy"
+		if err := s.normalizeProtection(); err != nil {
+			return err
+		}
 		if err := s.Pool.normalize(); err != nil {
 			return err
 		}
@@ -402,6 +419,44 @@ func (s *Site) normalize() error {
 		return fmt.Errorf("site type %q is not valid", s.Kind)
 	}
 	return nil
+}
+
+func (s *Site) normalizeProtection() error {
+	if s.Users == nil {
+		s.Users = []User{}
+	}
+	names := map[string]bool{}
+	for i := range s.Users {
+		u := &s.Users[i]
+		u.Name = strings.TrimSpace(u.Name)
+		if !reUser.MatchString(u.Name) {
+			return fmt.Errorf("sign-in names can use letters, digits and . _ @ + -")
+		}
+		if names[u.Name] {
+			return fmt.Errorf("the sign-in name %s is listed twice", u.Name)
+		}
+		names[u.Name] = true
+		if u.Password != "" {
+			if len(u.Password) < 8 || len(u.Password) > 128 || hasControl(u.Password, false) {
+				return fmt.Errorf("the password for %s must be 8 to 128 characters", u.Name)
+			}
+			u.Hash, u.Password = visitorHash(u.Password), ""
+		}
+		if u.Hash == "" {
+			return fmt.Errorf("enter a password for %s", u.Name)
+		}
+		if !reHash.MatchString(u.Hash) {
+			return fmt.Errorf("the saved password for %s is damaged; enter it again", u.Name)
+		}
+	}
+	if s.LimitRequests == 0 {
+		s.LimitSeconds = 0
+		return nil
+	}
+	if err := inRange(s.LimitRequests, 1, 1000000, "requests per visitor"); err != nil {
+		return err
+	}
+	return inRange(s.LimitSeconds, 1, 3600, "seconds for the request limit")
 }
 
 func (p *Pool) normalizeEmpty() {

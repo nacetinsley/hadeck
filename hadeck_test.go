@@ -28,7 +28,7 @@ func fullState() State {
 			Pool: Pool{Servers: []Server{srv("127.0.0.1", 8001), {Address: "::1", Port: 8002, Backup: true, Weight: 5}}, HealthPath: "/health?x=1&y=2", Sticky: true},
 			Paths: []Path{{Path: "/api/", Strip: true, Pool: Pool{Servers: []Server{{Address: "localhost", Port: 9443, TLS: true, TLSVerify: true}}}},
 				{Path: "/api/v2.0", Pool: Pool{Servers: []Server{{Address: "10.1.1.1", Port: 443, TLS: true, Disabled: true}}, HostHeader: "in.example.com:8443", CustomLines: "http-request set-header X-A b"}}}},
-		{ID: "wild", Name: "Wild", Domains: []string{"*.example.com"}, TLS: "cert", Allow: []string{"192.168.0.0/16", "::1"}, Pool: Pool{Servers: []Server{srv("127.0.0.1", 8003)}, Balance: "leastconn"}},
+		{ID: "wild", Name: "Wild", Domains: []string{"*.example.com"}, TLS: "cert", Allow: []string{"192.168.0.0/16", "::1"}, Users: []User{{Name: "a.b@c", Password: "it's \"$HOME\" #1"}}, LimitRequests: 50, LimitSeconds: 10, Pool: Pool{Servers: []Server{srv("127.0.0.1", 8003)}, Balance: "leastconn"}},
 		{ID: "old", Name: "Old", Domains: []string{"old.example.org"}, Kind: "redirect", RedirectTo: "https://blog.example.com/x?a=1", RedirectCode: 301},
 		{ID: "keep", Name: "Keep", Domains: []string{"keep.example.org"}, Kind: "redirect", RedirectTo: "https://blog.example.com/", RedirectKeep: true},
 		{ID: "down", Name: "Down", Domains: []string{"down.example.org"}, Status: "maintenance", Pool: Pool{Servers: []Server{srv("127.0.0.1", 1)}}},
@@ -97,6 +97,13 @@ func TestRejectsBadInput(t *testing.T) {
 		"health space":     func(s *State) { s.Sites[0].Pool.HealthPath = "/a b" },
 		"host header":      func(s *State) { s.Sites[0].Pool.HostHeader = "a b" },
 		"allow":            func(s *State) { s.Sites[0].Allow = []string{"1.1.1.1 }"} },
+		"user name":        func(s *State) { s.Sites[0].Users = []User{{Name: "a b", Password: "longenough"}} },
+		"user twice":       func(s *State) { s.Sites[1].Users = append(s.Sites[1].Users, s.Sites[1].Users[0]) },
+		"no password":      func(s *State) { s.Sites[0].Users = []User{{Name: "a"}} },
+		"short password":   func(s *State) { s.Sites[0].Users = []User{{Name: "a", Password: "short"}} },
+		"hash newline":     func(s *State) { s.Sites[0].Users = []User{{Name: "a", Hash: "$6$x\nglobal"}} },
+		"negative limit":   func(s *State) { s.Sites[0].LimitRequests, s.Sites[0].LimitSeconds = -1, 10 },
+		"limit no period":  func(s *State) { s.Sites[0].LimitRequests = 5 },
 		"allow zone":       func(s *State) { s.Sites[0].Allow = []string{"fe80::1%a b"} },
 		"custom section":   func(s *State) { s.Sites[0].Pool.CustomLines = "http-reuse safe\n  backend x" },
 		"custom quoted":    func(s *State) { s.Sites[0].Pool.CustomLines = `"global"` },
@@ -124,6 +131,33 @@ func TestRejectsBadInput(t *testing.T) {
 	}
 }
 
+// Expected values come from "openssl passwd -6".
+func TestPasswordHash(t *testing.T) {
+	for _, c := range []struct {
+		key, salt string
+		rounds    int
+		want      string
+	}{
+		{"correct horse", "abcdefghijklmnop", 1000, "K9ViLilDpRy6xLunKXsaoeGhKInKdDtpCLyoTSCkDcguT34R9cMK08/eq3hGwOWWgyYCTwWqVmKpFAHjf73Mv/"},
+		{"x", "ab", 1000, "PjG1Vkf5LHNL84dByLtuSYjVz6Hy575FC7tz8wX4DtJ2WMsZQu0/miZCNEiAa8uwa8QG5xPQJgcyUioQ0Ac/G/"},
+		{"a very much longer text to encrypt, which stretches well over sixty-four bytes in all, pässwörd included", "./Zz09saltsalt", 1400, "cj0kiE8y22EqBVyl8JCdWASFc5uHYlvGtek5iQkW13yiu4EH4FFDHfB7/MjdQlcgwNTg4EeXT/HLIRRZlkrEW1"},
+	} {
+		if got := sha512Crypt([]byte(c.key), []byte(c.salt), c.rounds); got != fmt.Sprintf("$6$rounds=%d$%s$%s", c.rounds, c.salt, c.want) {
+			t.Errorf("%q: %s", c.key, got)
+		}
+	}
+	st := fullState()
+	if err := st.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	u := st.Sites[1].Users[0]
+	if u.Password != "" || !reHash.MatchString(u.Hash) {
+		t.Errorf("password wasn't replaced by its hash: %+v", u)
+	}
+	if err := st.normalize(); err != nil || st.Sites[1].Users[0] != u {
+		t.Error("saving again changed the password")
+	}
+}
 func TestCertUpload(t *testing.T) {
 	dir := t.TempDir()
 	a, _ := selfSigned([]string{"*.a.com", "a.com"}, 10)

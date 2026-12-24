@@ -107,6 +107,16 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 		w("")
 	}
 
+	for _, site := range sites {
+		if site.Status == "live" && len(site.Users) > 0 {
+			w("userlist hadeck_users_%s", site.ID)
+			for _, u := range site.Users {
+				w("    user %s password %s", u.Name, quote(u.Hash))
+			}
+			w("")
+		}
+	}
+
 	w("frontend hadeck_web")
 	addrs := []string{"*"}
 	suffix := ""
@@ -189,7 +199,7 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 
 	for _, site := range sites {
 		on := onSite(site.ID)
-		if len(site.Allow) > 0 || site.TLS != "off" || site.Kind == "redirect" || site.Status == "maintenance" {
+		if len(site.Allow) > 0 || site.TLS != "off" || site.Kind == "redirect" || site.Status == "maintenance" || len(site.Users) > 0 || site.LimitRequests > 0 {
 			w("")
 			w("    # %s", site.Name)
 		}
@@ -221,6 +231,18 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 			w("    http-request redirect location %s code %d if %s%s", loc, site.RedirectCode, on, notAcme)
 			continue
 		}
+		if site.LimitRequests > 0 {
+			// Before the password, so guessing is limited too. An IPv6 visitor
+			// usually has a whole /64 to pick addresses from. The first rule
+			// also takes IPv4 addresses that an IPv6 socket reports as IPv6.
+			w("    http-request track-sc2 src table hadeck_limit_%s if %s { src 0.0.0.0/0 }%s", site.ID, on, notAcme)
+			w("    http-request track-sc2 src,ipmask(32,64) table hadeck_limit_%s if %s !{ src 0.0.0.0/0 }%s", site.ID, on, notAcme)
+			w("    http-request return status 429 content-type text/plain string \"Too many requests. Try again shortly.\" hdr Retry-After %d hdr Cache-Control no-store if %s { sc_http_req_rate(2,hadeck_limit_%s) gt %d }%s", site.LimitSeconds, on, site.ID, site.LimitRequests, notAcme)
+		}
+		if len(site.Users) > 0 {
+			w("    http-request auth realm %s if %s !{ http_auth(hadeck_users_%s) }%s", site.ID, on, site.ID, notAcme)
+			w("    http-request del-header Authorization if %s", on)
+		}
 		for _, i := range pathOrder(site.Paths) {
 			p := site.Paths[i].Path
 			route("    use_backend %s__path%d if %s { path %s }", site.ID, i+1, on, p)
@@ -242,6 +264,12 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 	for _, site := range sites {
 		if site.Status != "live" || site.Kind != "proxy" {
 			continue
+		}
+		if site.LimitRequests > 0 {
+			w("")
+			w("# Recent visitors to %s", site.Name)
+			w("backend hadeck_limit_%s", site.ID)
+			w("    stick-table type ipv6 size 100k expire %ds store http_req_rate(%ds)", site.LimitSeconds, site.LimitSeconds)
 		}
 		renderPool(w, env, site.ID, site, site.Pool, nil)
 		for i := range site.Paths {

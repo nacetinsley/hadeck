@@ -475,7 +475,8 @@ func (a *Agent) install(cfg string, certs map[string]string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(a.ctl.Config), 0o755); err != nil {
 		return "", err
 	}
-	if err := writeFile(a.ctl.Config, []byte(cfg), 0o644); err != nil {
+	// It can hold password hashes. HAProxy reads it before giving up root.
+	if err := writeFile(a.ctl.Config, []byte(cfg), 0o600); err != nil {
 		return "", err
 	}
 	return a.ctl.reload()

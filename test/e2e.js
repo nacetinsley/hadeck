@@ -102,6 +102,12 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   await api("POST", "/api/sites", site("Moved", ["moved.test"], [office], { kind: "redirect", redirectTo: "https://new.test/", redirectKeep: true, redirectCode: 308 }));
   await api("POST", "/api/sites", site("Down", ["down.test"], [office], { status: "maintenance" }));
   await api("POST", "/api/sites", site("Private", ["private.test"], [office], { allow: ["203.0.113.0/24"] }));
+  const pw = 'it\'s "$HOME" #1 \\ pässwörd';
+  await api("POST", "/api/sites", site("Locked", ["locked.test"], ["main", office], { users: [{ name: "ann", password: pw }, { name: "bob", password: "bobs-password" }] }));
+  await api("POST", "/api/sites", site("Limited", ["limited.test"], ["main", office], { limitRequests: 5, limitSeconds: 20, users: [{ name: "ann", password: pw }] }));
+  ok(!JSON.stringify(await state()).includes("bobs-password"), "website passwords are only kept as hashes");
+  // On an IPv6 socket HAProxy sees IPv4 visitors as IPv6 ones.
+  await api("PUT", "/api/groups/" + office, { ...(await state()).state.groups.find(g => g.id === office), ipv6: true });
   ok((await api("POST", "/api/sites", site("Dup", ["both.test"], [office])))._ === 400, "duplicate domain at one location refused");
   await api("POST", "/api/certs/selfsigned", { domains: ["blog.test", "*.blog.test"] });
   r = await apply(["main"]);
@@ -132,6 +138,21 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   ok(r.code === 308 && r.h.location === "https://new.test/a?b=c", "redirect website keeps the path", r.h);
   ok((await get(B + 83, "down.test")).code === 503, "maintenance page");
   ok((await get(B + 83, "private.test")).code === 403, "address allowlist");
+  const basic = (u, p) => ({ headers: { authorization: "Basic " + Buffer.from(u + ":" + p).toString("base64") } });
+  for (const [n, p] of [["a1", B + 81], ["a2", B + 82], ["b1", B + 83]]) {
+    r = await get(p, "locked.test");
+    ok(r.code === 401 && /^Basic /.test(r.h["www-authenticate"]) && !r.j, n + " asks for a password", r.code);
+    ok((await get(p, "locked.test", "/", basic("ann", "bobs-password"))).code === 401 && (await get(p, "locked.test", "/", basic("eve", pw))).code === 401, n + " refuses a wrong password or name");
+    r = await get(p, "locked.test", "/", basic("ann", pw));
+    ok(r.j?.name === "one" && !r.j.auth && (await get(p, "locked.test", "/", basic("bob", "bobs-password"))).code === 200, n + " lets the right ones in, and keeps the password from the server", r.j || r.code);
+    const codes = []; for (let i = 0; i < 7; i++) { r = await get(p, "limited.test", "/", basic("ann", i < 3 ? "guess" : pw)); codes.push(r.code); }
+    ok(codes.join() === "401,401,401,200,200,429,429" && r.h["retry-after"] === "20", n + " limits a visitor, wrong passwords included", codes);
+    const other = spawnSync("docker", ["exec", NET + "-ctl", "curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "-H", "Host: limited.test", "http://" + n + "/"], { env, encoding: "utf8" }).stdout;
+    ok(other === "401" && (await get(p, "both.test")).code === 200, n + " leaves other visitors and websites alone", other);
+  }
+  await api("PUT", "/api/sites/locked", (await state()).state.sites.find(x => x.id === "locked"));
+  ok(!(await state()).groups.main.pending, "saving without typing a password keeps it");
+  ok(d("exec", NET + "-a1", "stat", "-c", "%a", "/etc/haproxy/haproxy.cfg") === "600", "other users on the machine can't read the hashes");
   ok(d("exec", NET + "-b1", "ls", "/var/lib/hadeck-agent/certs") === "_default.pem", "certificates aren't sent where they aren't needed");
   s = await until("health", async () => { const s = await state(); return s.health.blog?.length === 4 && s.health.blog.every(h => h.status === "up") && s; });
   ok(!!s, "server health reaches the controller");

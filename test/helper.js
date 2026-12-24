@@ -2,7 +2,7 @@
 // publishes records to pebble-challtestsrv.
 const http = require("http");
 for (const [port, name] of [[8001, "one"], [8002, "two"], [8003, "three"]])
-  http.createServer((q, s) => { if (q.url === "/fail") s.statusCode = 500; s.end(JSON.stringify({ name, url: q.url, host: q.headers.host, xff: q.headers["x-forwarded-for"], proto: q.headers["x-forwarded-proto"] }) + "\n"); }).listen(port);
+  http.createServer((q, s) => { if (q.url === "/fail") s.statusCode = 500; s.end(JSON.stringify({ name, url: q.url, auth: q.headers.authorization, host: q.headers.host, xff: q.headers["x-forwarded-for"], proto: q.headers["x-forwarded-proto"] }) + "\n"); }).listen(port);
 const recs = {}; let n = 0;
 http.createServer((q, s) => {
   let b = ""; q.on("data", d => b += d).on("end", async () => {
