@@ -6,9 +6,12 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 func srv(a string, p int) Server { return Server{Address: a, Port: p} }
@@ -157,21 +162,7 @@ func TestRejectsBadInput(t *testing.T) {
 	}
 }
 
-// Expected values come from "openssl passwd -6".
 func TestPasswordHash(t *testing.T) {
-	for _, c := range []struct {
-		key, salt string
-		rounds    int
-		want      string
-	}{
-		{"correct horse", "abcdefghijklmnop", 1000, "K9ViLilDpRy6xLunKXsaoeGhKInKdDtpCLyoTSCkDcguT34R9cMK08/eq3hGwOWWgyYCTwWqVmKpFAHjf73Mv/"},
-		{"x", "ab", 1000, "PjG1Vkf5LHNL84dByLtuSYjVz6Hy575FC7tz8wX4DtJ2WMsZQu0/miZCNEiAa8uwa8QG5xPQJgcyUioQ0Ac/G/"},
-		{"a very much longer text to encrypt, which stretches well over sixty-four bytes in all, pässwörd included", "./Zz09saltsalt", 1400, "cj0kiE8y22EqBVyl8JCdWASFc5uHYlvGtek5iQkW13yiu4EH4FFDHfB7/MjdQlcgwNTg4EeXT/HLIRRZlkrEW1"},
-	} {
-		if got := sha512Crypt([]byte(c.key), []byte(c.salt), c.rounds); got != fmt.Sprintf("$6$rounds=%d$%s$%s", c.rounds, c.salt, c.want) {
-			t.Errorf("%q: %s", c.key, got)
-		}
-	}
 	st := fullState()
 	if err := st.normalize(); err != nil {
 		t.Fatal(err)
@@ -182,6 +173,71 @@ func TestPasswordHash(t *testing.T) {
 	}
 	if err := st.normalize(); err != nil || st.Sites[1].Users[0] != u {
 		t.Error("saving again changed the password")
+	}
+	if bcrypt.CompareHashAndPassword([]byte(u.Hash), []byte(fullState().Sites[1].Users[0].Password)) != nil {
+		t.Error("the hash is for another password")
+	}
+	// Passwords saved by older versions keep working.
+	old := User{Name: "old", Hash: "$6$rounds=1000$ab$PjG1Vkf5LHNL84dByLtuSYjVz6Hy575FC7tz8wX4DtJ2WMsZQu0/miZCNEiAa8uwa8QG5xPQJgcyUioQ0Ac/G/"}
+	st.Sites[1].Users[0] = old
+	if err := st.normalize(); err != nil || st.Sites[1].Users[0] != old {
+		t.Error("an older password was refused or changed", err)
+	}
+	st.Sites[1].Users[0].Password = strings.Repeat("x", 73)
+	if st.normalize() == nil {
+		t.Error("accepted a password bcrypt can't hold")
+	}
+}
+
+func TestPinnedClient(t *testing.T) {
+	serve := func(names ...string) (*httptest.Server, string, *int) {
+		b, err := selfSigned(names, 0) // expired: only the fingerprint counts
+		if err != nil {
+			t.Fatal(err)
+		}
+		pair, err := tls.X509KeyPair(b, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := new(int)
+		s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			*n++
+			w.Write(b)
+		}))
+		s.Config.ErrorLog = log.New(io.Discard, "", 0)
+		s.TLS = &tls.Config{Certificates: []tls.Certificate{pair}}
+		s.StartTLS()
+		t.Cleanup(s.Close)
+		sum := sha256.Sum256(pair.Certificate[0])
+		return s, hex.EncodeToString(sum[:]), n
+	}
+	right, print, n := serve("hadeck-controller")
+	cl := pinnedClient(print)
+	for range 2 {
+		resp, err := cl.Post(right.URL+"/x", "text/plain", strings.NewReader("hello"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if string(b) != "hello" {
+			t.Errorf("got %q", b)
+		}
+	}
+	if *n != 2 {
+		t.Errorf("%d requests arrived, want 2", *n)
+	}
+	// The same name with another key, before and after the right one is known.
+	wrong, _, n := serve("hadeck-controller")
+	for _, c := range []*http.Client{cl, pinnedClient(print)} {
+		if resp, err := c.Post(wrong.URL, "text/plain", strings.NewReader("secret")); err == nil {
+			resp.Body.Close()
+			t.Error("trusted another certificate")
+		}
+	}
+	if *n != 0 {
+		t.Error("something was sent to the wrong controller")
 	}
 }
 func TestCertUpload(t *testing.T) {

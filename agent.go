@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -112,21 +113,71 @@ func (a *Agent) path(p ...string) string { return filepath.Join(append([]string{
 // pinnedClient trusts exactly one certificate: the controller's, identified by
 // the fingerprint in the join token.
 func pinnedClient(fingerprint string) *http.Client {
-	return &http.Client{Transport: &http.Transport{
+	return &http.Client{Transport: &pinned{fingerprint: fingerprint}}
+}
+
+type pinned struct {
+	fingerprint string
+
+	mu   sync.Mutex
+	sure *http.Transport // trusts the controller's certificate, once it's known
+}
+
+func (p *pinned) RoundTrip(req *http.Request) (*http.Response, error) {
+	t, err := p.transport(req)
+	if err != nil {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, err
+	}
+	return t.RoundTrip(req)
+}
+
+// transport learns the certificate from a connection that trusts nothing, and
+// so fails before anything is sent. If its fingerprint is right, it becomes the
+// only one the real connections trust.
+func (p *pinned) transport(req *http.Request) (*http.Transport, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.sure != nil {
+		return p.sure, nil
+	}
+	probe, err := http.NewRequestWithContext(req.Context(), "GET", "https://"+req.URL.Host+"/", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := trusting(&tls.Config{RootCAs: x509.NewCertPool()}).RoundTrip(probe)
+	if err == nil {
+		resp.Body.Close()
+		return nil, errors.New("the controller's certificate was not checked")
+	}
+	var unknown *tls.CertificateVerificationError
+	if !errors.As(err, &unknown) || len(unknown.UnverifiedCertificates) == 0 {
+		return nil, err
+	}
+	cert := unknown.UnverifiedCertificates[0]
+	sum := sha256.Sum256(cert.Raw)
+	if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(p.fingerprint)) != 1 || len(cert.DNSNames) == 0 {
+		return nil, errors.New("this is not the controller that issued the join token")
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(cert)
+	p.sure = trusting(&tls.Config{RootCAs: roots, ServerName: cert.DNSNames[0],
+		// It stays valid for as long as the controller lives, and on machines
+		// whose clock is wrong.
+		Time: func() time.Time { return cert.NotBefore.Add(time.Minute) }})
+	return p.sure, nil
+}
+
+func trusting(c *tls.Config) *http.Transport {
+	c.MinVersion = tls.VersionTLS13
+	return &http.Transport{
 		Proxy:               http.ProxyFromEnvironment,
 		DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}).DialContext,
 		TLSHandshakeTimeout: 10 * time.Second,
-		TLSClientConfig: &tls.Config{
-			MinVersion:         tls.VersionTLS13,
-			InsecureSkipVerify: true, // replaced by the stricter check below
-			VerifyConnection: func(cs tls.ConnectionState) error {
-				sum := sha256.Sum256(cs.PeerCertificates[0].Raw)
-				if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(fingerprint)) != 1 {
-					return errors.New("this is not the controller that issued the join token")
-				}
-				return nil
-			}},
-	}}
+		TLSClientConfig:     c,
+	}
 }
 
 type statusError struct {

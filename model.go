@@ -133,12 +133,13 @@ func (st *State) sitesIn(group string) []Site {
 func (s *Site) auto() bool { return s.TLS == "acme" || s.TLS == "acme-dns" }
 
 var (
-	reID     = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`)
-	reLabel  = regexp.MustCompile(`^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$`)
-	rePath   = regexp.MustCompile(`^/[A-Za-z0-9/_.~-]*$`)
-	reEmail  = regexp.MustCompile(`^[^\s@"'\\]+@[^\s@"'\\]+$`)
-	reUser   = regexp.MustCompile(`^[A-Za-z0-9._@+-]{1,64}$`)
-	reHash   = regexp.MustCompile(`^\$6\$rounds=[0-9]{4,6}\$[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{86}$`)
+	reID    = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`)
+	reLabel = regexp.MustCompile(`^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$`)
+	rePath  = regexp.MustCompile(`^/[A-Za-z0-9/_.~-]*$`)
+	reEmail = regexp.MustCompile(`^[^\s@"'\\]+@[^\s@"'\\]+$`)
+	reUser  = regexp.MustCompile(`^[A-Za-z0-9._@+-]{1,64}$`)
+	// bcrypt, or SHA-512 from before 0.6.0.
+	reHash   = regexp.MustCompile(`^(\$2a\$[0-9]{2}\$[./A-Za-z0-9]{53}|\$6\$rounds=[0-9]{4,6}\$[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{86})$`)
 	reNonID  = regexp.MustCompile(`[^a-z0-9]+`)
 	balances = map[string]bool{"roundrobin": true, "leastconn": true, "source": true, "first": true}
 	// Words that open a new HAProxy section; not allowed inside a backend.
@@ -446,10 +447,14 @@ func (s *Site) normalizeProtection() error {
 		}
 		names[u.Name] = true
 		if u.Password != "" {
-			if len(u.Password) < 8 || len(u.Password) > 128 || hasControl(u.Password, false) {
-				return fmt.Errorf("the password for %s must be 8 to 128 characters", u.Name)
+			if len(u.Password) < 8 || len(u.Password) > 72 || hasControl(u.Password, false) {
+				return fmt.Errorf("the password for %s must be 8 to 72 characters", u.Name)
 			}
-			u.Hash, u.Password = visitorHash(u.Password), ""
+			h, err := visitorHash(u.Password)
+			if err != nil {
+				return err
+			}
+			u.Hash, u.Password = h, ""
 		}
 		if u.Hash == "" {
 			return fmt.Errorf("enter a password for %s", u.Name)

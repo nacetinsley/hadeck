@@ -11,7 +11,7 @@ const env = { ...process.env, MSYS_NO_PATHCONV: "1" };
 const d = (...a) => x("docker", a, { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"] }).trim();
 const clean = () => { spawnSync("docker", ["rm", "-fv", ...names], { env }); spawnSync("docker", ["network", "rm", NET], { env }); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-let fails = 0, cookie = "";
+let fails = 0, cookie = "", ca = []; // the certificates HTTPS websites are checked against
 const ok = (c, m, extra) => { console.log((c ? "ok   " : "FAIL ") + m + (c || extra === undefined ? "" : "  got: " + JSON.stringify(extra))); if (!c) fails++; };
 
 async function api(method, p, body) {
@@ -34,7 +34,7 @@ async function apply(groups, takeover = []) {
 function get(port, host, p = "/", o = {}) {
   return new Promise(res => {
     const m = o.tls ? https : http;
-    const q = m.request({ host: "127.0.0.1", port, path: p, agent: false, servername: o.tls ? host : undefined, rejectUnauthorized: false, headers: { host, ...o.headers }, timeout: 4000 }, r => {
+    const q = m.request({ host: "127.0.0.1", port, path: p, agent: false, servername: o.tls ? host : undefined, ca, headers: { host, ...o.headers }, timeout: 4000 }, r => {
       let b = ""; const cert = o.tls && r.socket.getPeerCertificate();
       r.on("data", c => b += c).on("end", () => { let j = null; try { j = JSON.parse(b); } catch {} res({ code: r.statusCode, h: r.headers, b, j, cert }); });
     });
@@ -117,7 +117,8 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   // On an IPv6 socket HAProxy sees IPv4 visitors as IPv6 ones.
   await api("PUT", "/api/groups/" + office, { ...(await state()).state.groups.find(g => g.id === office), ipv6: true });
   ok((await api("POST", "/api/sites", site("Dup", ["both.test"], [office])))._ === 400, "duplicate domain at one location refused");
-  await api("POST", "/api/certs/selfsigned", { domains: ["blog.test", "*.blog.test"] });
+  const own = (await api("POST", "/api/certs/selfsigned", { domains: ["blog.test", "*.blog.test"] })).id;
+  ca = [d("exec", NET + "-ctl", "cat", `/var/lib/hadeck/certs/${own}.pem`)];
   r = await apply(["main"]);
   ok(/Confirm replacing/.test(r.error), "apply without confirming replacement is refused", r);
   r = await apply(["main", office], Object.values(id));
@@ -278,6 +279,7 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   await api("POST", "/api/sites", site("Dns", ["dns.test", "*.dns.test"], ["main", office], { tls: "acme-dns" }));
   r = await apply(["main", office], Object.values(id));
   ok(r.error === "", "apply websites with automatic certificates", r);
+  ca = [d("exec", NET + "-ctl", "curl", "-s", "--cacert", "/b/minica.pem", "https://pebble:15000/roots/0")];
   const issued = (port, host) => until("certificate for " + host, async () => /Pebble/.test((await get(port, host, "/", { tls: 1 })).cert?.issuer?.CN), 60);
   const all = await Promise.all([issued(B + 441, "auto.test"), issued(B + 442, "auto.test"), issued(B + 441, "dns.test"), issued(B + 443, "sub.dns.test")]);
   ok(all[0] && all[1], "HTTP certificate is issued and reaches both machines", (await state()).acme);
