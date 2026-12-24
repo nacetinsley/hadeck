@@ -21,6 +21,7 @@ type RenderEnv struct {
 	Group       string `json:"group"`
 	Chroot      string `json:"chroot"`
 	LogTarget   string `json:"logTarget"`
+	Daemon      bool   `json:"daemon"`   // HAProxy must put itself in the background
 	ShortDNS    bool   `json:"shortDns"` // the DNS server knows names without dots
 	AcmeAddr    string `json:"acmeAddr"` // where HAProxy reaches the agent's challenge responder
 }
@@ -70,6 +71,9 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 		w("    log %s", env.LogTarget)
 	}
 	w("    maxconn %d", s.MaxConn)
+	if env.Daemon {
+		w("    daemon")
+	}
 	if env.User != "" {
 		w("    user %s", env.User)
 	}

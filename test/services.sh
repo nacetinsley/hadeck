@@ -15,8 +15,8 @@ docker run --rm -v "$W:/src:ro" -v "$W/build/svc:/out" -v hadeck-go:/go -v hadec
     [ $1 != 0.4.0 ] || sed -i "s/^\tproved := guardUpdate.*/&\n\tlog.Fatal(\"broken on purpose\")/" main.go
     [ $1 != 0.5.0 ] || sed -i "s/^\tcl := pinnedClient(a.cred.Fingerprint)$/\tcl := pinnedClient(\"broken on purpose\")/" agent.go
     [ $1 = 0.2.0 ] || [ $1 = 0.3.0 ] || grep -q "broken on purpose" *.go || exit 1
-    OUT=out sh package.sh $1 linux/amd64 >/dev/null || exit 1
-    cp out/hadeck-$1.tar.gz /out/ && cp out/hadeck-linux-amd64 /out/hadeck-$1
+    OUT=out sh package.sh $1 linux/$(go env GOARCH) >/dev/null || exit 1
+    cp out/hadeck-$1.tar.gz /out/ && cp out/hadeck-linux-$(go env GOARCH) /out/hadeck-$1
   }
   rm -f /out/hadeck-0.*
   one 0.2.0 && for v in 0.3.0 0.4.0 0.5.0; do (one $v) & done; wait

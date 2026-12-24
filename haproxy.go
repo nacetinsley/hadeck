@@ -295,6 +295,8 @@ func (c *Control) env(certDir, acmeAddr string) RenderEnv {
 	if runtime.GOOS == "windows" {
 		e.Socket = ""
 	}
+	// FreeBSD's service starts HAProxy without asking it to go to the background.
+	e.Daemon = c.Mode == "rcd"
 	switch c.Mode {
 	case "systemd", "supervise":
 		e.LogTarget = "stdout format raw local0"

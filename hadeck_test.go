@@ -389,6 +389,16 @@ func TestReleases(t *testing.T) {
 	}
 }
 
+// FreeBSD's service would otherwise wait for HAProxy forever.
+func TestDaemonOnlyOnFreeBSD(t *testing.T) {
+	for mode, want := range map[string]bool{"rcd": true, "systemd": false, "openrc": false, "supervise": false} {
+		c := &Control{Mode: mode}
+		if got := strings.Contains(render(defaultState(), "main", "", c.env("/c", "127.0.0.1:1")), "\n    daemon\n"); got != want {
+			t.Errorf("%s: daemon is %v", mode, got)
+		}
+	}
+}
+
 // A machine that crashes and returns must not leave a change hanging.
 func TestLostJobIsSentAgain(t *testing.T) {
 	store, err := openStore(t.TempDir())

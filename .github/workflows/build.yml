@@ -11,8 +11,12 @@ permissions:
   contents: read
 jobs:
   test:
-    name: Tests
-    runs-on: ubuntu-latest
+    name: Tests (${{ matrix.cpu }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{cpu: amd64, os: ubuntu-latest}, {cpu: arm64, os: ubuntu-24.04-arm}]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -20,12 +24,32 @@ jobs:
       - if: failure()
         run: tail -n 60 build/*.log
   services:
-    name: Install and update tests
-    runs-on: ubuntu-latest
+    name: Install and update tests (${{ matrix.cpu }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{cpu: amd64, os: ubuntu-latest}, {cpu: arm64, os: ubuntu-24.04-arm}]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - run: sh test/services.sh
+  freebsd:
+    name: FreeBSD
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: sh test/freebsd.sh build
+      # A virtual machine. Pinned, because it isn't made by GitHub.
+      - uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
+        with:
+          usesh: true
+          prepare: pkg install -y curl
+          run: sh test/freebsd.sh run
   build:
     name: Programs
     runs-on: ubuntu-latest
