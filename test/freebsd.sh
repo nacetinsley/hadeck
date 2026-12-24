@@ -24,6 +24,7 @@ api() { m=$1; p=$2; shift 2; curl -sk -b /tmp/j -c /tmp/j -H "X-Hadeck: 1" -X "$
 trouble() {
   echo "FAIL $1"
   api GET state | cut -c1-3000; echo; api GET updates; echo
+  ls -ld /etc/ssl/cert.pem /usr/local/etc/ssl/cert.pem /usr/local/share/certs/* /usr/share/certs/trusted
   tail -n 30 /var/log/hadeck*.log; tail -n 20 /var/log/messages; ps -axo pid,ppid,command | grep -E 'hadeck|haproxy'; cat /usr/local/etc/haproxy.conf
   exit 1
 }
@@ -39,7 +40,7 @@ echo "ok   setup code works"
 tok=$(api POST join -d '{"group":"main"}' | sed 's/.*"token":"\([^"]*\).*/\1/')
 "$B/hadeck" install agent 127.0.0.1:8444 "$tok" > /tmp/out2 2>&1 || { cat /tmp/out2; exit 1; }
 echo "ok   agent installs HAProxy and joins"
-"$B/hadeck.test" -test.v > /tmp/unit 2>&1 || { cat /tmp/unit; echo "FAIL unit tests"; exit 1; }
+"$B/hadeck.test" -test.v > /tmp/unit 2>&1 || { grep -E '^---|WARNING|ALERT|_test.go' /tmp/unit; trouble "unit tests"; }
 grep -m1 'HAProxy version' /tmp/unit || trouble "unit tests found HAProxy"
 echo "ok   unit tests"
 want "machine is connected" "api GET state | grep -q haproxy.conf"
