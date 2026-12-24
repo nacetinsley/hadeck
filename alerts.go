@@ -412,7 +412,8 @@ func (h *Hub) sights(now time.Time) []sight {
 		}
 		return id
 	}
-	for _, m := range h.machineStatus() {
+	machines := h.machineStatus()
+	for _, m := range machines {
 		name := m.Name + " at " + place(m.Group)
 		offline := m.State == "offline"
 		add(sight{key: "machine/" + m.ID, state: is(offline), title: name + " isn't connected to the controller",
@@ -443,6 +444,8 @@ func (h *Hub) sights(now time.Time) []sight {
 		add(run)
 		add(cfg)
 	}
+
+	out = append(out, shareSights(machines, place)...)
 
 	// Names come from what is in service, which can differ from the draft.
 	names, expiring := map[string]string{}, map[string]CertInfo{}
@@ -515,6 +518,62 @@ func (h *Hub) sights(now time.Time) []sight {
 		}
 		s.state = map[string]int{"up": good, "down": broken}[e.Status]
 		add(s)
+	}
+	return out
+}
+
+// shareSights checks that exactly one machine has each shared address.
+func shareSights(machines []MachineStatus, place func(string) string) []sight {
+	type group struct {
+		addr           string
+		holders        []string
+		online, silent int
+	}
+	groups, order := map[string]*group{}, []string{}
+	out := []sight{}
+	for _, m := range machines {
+		g := groups[m.Group]
+		if g == nil {
+			g = &group{}
+			groups[m.Group] = g
+			order = append(order, m.Group)
+		}
+		if m.State == "offline" {
+			g.silent++
+			continue
+		}
+		if m.Share == nil || m.Share.Address == "" {
+			continue
+		}
+		g.addr = m.Share.Address
+		g.online++
+		if m.Share.Holds {
+			g.holders = append(g.holders, m.Name)
+		}
+		s := sight{key: "keepalived/" + m.ID, state: good, title: "keepalived isn't running on " + m.Name + " at " + place(m.Group),
+			detail: "This machine can't take over the shared address " + g.addr + ".", fixed: "keepalived is running again on " + m.Name + " at " + place(m.Group)}
+		if m.Share.Error != "" {
+			s.state = broken
+		}
+		out = append(out, s)
+	}
+	for _, id := range order {
+		g := groups[id]
+		if g.addr == "" {
+			continue // none, or nobody is connected to tell
+		}
+		s := sight{key: "share/" + id + "/" + g.addr, state: good, fixed: "One machine at " + place(id) + " has the shared address " + g.addr + " again"}
+		switch {
+		case len(g.holders) > 1:
+			s.state, s.title = broken, "Several machines at "+place(id)+" use the shared address "+g.addr+" at once"
+			s.detail = strings.Join(g.holders, ", ") + " can't hear each other. Check that the network lets VRRP (IP protocol 112, to 224.0.0.18) through between them."
+		case len(g.holders) == 0 && g.silent > 0:
+			s.state = unseen // a machine that isn't connected may have it
+		case len(g.holders) == 0:
+			s.state, s.title = broken, "No machine at "+place(id)+" has the shared address "+g.addr
+			s.detail = "Visitors who use this address can't reach your websites."
+		}
+		out = append(out, s)
 	}
 	return out
 }

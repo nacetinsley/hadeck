@@ -38,6 +38,7 @@ type Group struct {
 	TunnelTimeout  int      `json:"tunnelTimeout"`
 	UnknownHost    string   `json:"unknownHost"` // "404", "drop" or "site:<id>"
 	TrustedProxies []string `json:"trustedProxies"`
+	SharedAddress  string   `json:"sharedAddress"` // empty: each machine only has its own
 	ExtraSections  string   `json:"extraSections"`
 }
 
@@ -304,6 +305,13 @@ func (g *Group) normalize() error {
 		if e != nil {
 			return e
 		}
+	}
+	if g.SharedAddress = strings.TrimSpace(g.SharedAddress); g.SharedAddress != "" {
+		a, err := netip.ParseAddr(g.SharedAddress)
+		if err != nil || !a.Is4() || a.IsLoopback() || a.IsMulticast() || a.IsUnspecified() || a.IsLinkLocalUnicast() {
+			return fmt.Errorf("the shared address must be an IPv4 address like 192.168.1.50")
+		}
+		g.SharedAddress = a.String()
 	}
 	if g.HTTPPort == g.HTTPSPort {
 		return fmt.Errorf("HTTP and HTTPS need different ports")

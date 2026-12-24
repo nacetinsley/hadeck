@@ -351,7 +351,9 @@ function machineRow(m) {
   const [text, tone] = machineText(m);
   const info = [m.live.version && "HAProxy " + m.live.version, m.platform, m.live.running && plural(m.live.conns, "connection"), m.seen && !m.canCheck && "changes can't be tested here"].filter(Boolean).join(", ");
   const retry = (label, takeover) => h("button", { onclick: e => act(e.target, null, async () => { await api("POST", `machines/${m.id}/retry`, { takeover }); await refresh(); }) }, label);
-  return h("li", 0, h("div", 0, h("h3", 0, m.name), h("p.small." + tone, 0, text), info && h("p.small.muted", 0, info), m.output && h("details.small", 0, h("summary", 0, "HAProxy's message"), h("pre", 0, m.output))),
+  const sh = m.state !== "offline" && m.share?.address && m.share;
+  const share = sh && (sh.error ? ["Can't use the shared address: " + sh.error, "bad"] : sh.holds ? ["Has the shared address " + sh.address, "good"] : ["Ready to take over " + sh.address, "muted"]);
+  return h("li", 0, h("div", 0, h("h3", 0, m.name), h("p.small." + tone, 0, text), share && h("p.small." + share[1], 0, share[0]), info && h("p.small.muted", 0, info), m.output && h("details.small", 0, h("summary", 0, "HAProxy's message"), h("pre", 0, m.output))),
     m.state === "failed" && retry("Try again", false),
     m.state === "takeover" && S.groups[m.group].appliedAt && h("button", { onclick: () => confirmThen("Replace the configuration on " + m.name + "?", "The file on that machine is backed up first, in hadeck's data directory there. Anything it serves that isn't set up in hadeck will stop working.", "Replace configuration", () => api("POST", `machines/${m.id}/retry`, { takeover: true })) }, "Replace it"),
     h("button", { onclick: () => editMachine(m) }, "Edit"));
@@ -388,6 +390,9 @@ pages.location = (main, id) => {
     h("section.panel.pad", 0, input(g, "name", "Name", { required: true }),
       select(g, "unknownHost", "When someone asks for a domain that isn't set up", [["404", "Show “not found”"], ["drop", "Don't answer"], ...S.state.sites.filter(s => s.groups.includes(id)).map(s => ["site:" + s.id, "Show " + s.name])]),
       area(g, "trustedProxies", "Trusted proxies", { placeholder: "10.0.0.0/8", hint: "Addresses of proxies or CDNs in front of these machines, one per line. Visitor addresses they report are believed." })),
+    h("section.panel.pad", 0, h("h2", 0, "Shared address"),
+      input(g, "sharedAddress", "Address", { placeholder: "192.168.1.50", spellcheck: "false", hint: "Optional. One machine here has this extra address, and another takes over within seconds if that machine or its HAProxy stops. Then point your DNS or port forwarding at it." }),
+      h("p.small.muted", 0, "Choose a free address in the machines' own network, outside the range your router hands out. Every machine here needs keepalived installed. It only helps with two or more machines, ideally on different hardware.")),
     h("section.panel.pad", 0, h("div.two", 0, n("httpPort", "HTTP port"), n("httpsPort", "HTTPS port"), n("connectTimeout", "Connect timeout", "Seconds"), n("serverTimeout", "Response timeout", "Seconds"), n("tunnelTimeout", "WebSocket timeout", "Seconds"), n("maxConn", "Maximum connections")),
       check(g, "ipv6", "Also listen on IPv6", { hint: "The machines need IPv6 turned on." })),
     h("section.panel.pad", 0, area(g, "extraSections", "Extra HAProxy configuration", { code: true, rows: "7", placeholder: "listen stats\n    bind :9000\n    stats enable\n    stats uri /\n    stats auth admin:choose-a-password", hint: "Whole sections, added to the end of the file. Use this for anything the forms don't cover." })),
