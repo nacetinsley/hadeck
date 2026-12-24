@@ -75,7 +75,7 @@ func runningProgram() ([]byte, error) {
 	if b, err := os.ReadFile("/proc/self/exe"); err == nil {
 		return b, nil
 	}
-	exe, err := os.Executable()
+	exe, err := program()
 	if err != nil {
 		return nil, err
 	}
@@ -84,9 +84,15 @@ func runningProgram() ([]byte, error) {
 
 // ---- replacing the running program ----
 
+// Asked once, at the start: FreeBSD can't say any more after an update or a
+// second "hadeck install" has replaced the file.
+var programPath, programErr = os.Executable()
+
+func program() (string, error) { return programPath, programErr }
+
 // updateBlocker says why this copy can't replace itself, or "".
 func updateBlocker() string {
-	exe, err := os.Executable()
+	exe, err := program()
 	if err == nil {
 		if p, e := filepath.EvalSymlinks(exe); e == nil {
 			exe = p

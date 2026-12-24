@@ -201,7 +201,7 @@ func install(args []string) {
 		}
 	}
 
-	self, err := os.Executable()
+	self, err := program()
 	must(err)
 	if self, err = filepath.EvalSymlinks(self); err == nil && self != binPath {
 		b, err := os.ReadFile(self)

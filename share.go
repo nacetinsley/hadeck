@@ -193,11 +193,11 @@ func (s *Sharer) plan(cfg string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	program, err := os.Executable()
+	self, err := program()
 	if err != nil {
 		return "", err
 	}
-	return keepalivedConf(addr, port, iface, bits, program), nil
+	return keepalivedConf(addr, port, iface, bits, self), nil
 }
 
 // apply makes keepalived match a haproxy.cfg that was just put in service.

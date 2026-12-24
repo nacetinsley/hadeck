@@ -40,9 +40,6 @@ echo "ok   setup code works"
 tok=$(api POST join -d '{"group":"main"}' | sed 's/.*"token":"\([^"]*\).*/\1/')
 "$B/hadeck" install agent 127.0.0.1:8444 "$tok" > /tmp/out2 2>&1 || { cat /tmp/out2; exit 1; }
 echo "ok   agent installs HAProxy and joins"
-"$B/hadeck.test" -test.v > /tmp/unit 2>&1 || { grep -E '^---|WARNING|ALERT|_test.go' /tmp/unit; trouble "unit tests"; }
-grep -m1 'HAProxy version' /tmp/unit || trouble "unit tests found HAProxy"
-echo "ok   unit tests"
 want "machine is connected" "api GET state | grep -q haproxy.conf"
 
 site() { api POST sites -d "{\"name\":\"$1\",\"domains\":[\"$1.test\"],\"groups\":[\"main\"],\"tls\":\"cert\",\"pool\":{\"servers\":[{\"address\":\"127.0.0.1\",\"port\":8443,\"tls\":true}]}}" >/dev/null; }
@@ -72,4 +69,7 @@ hadeck uninstall > /tmp/out4 2>&1
 want "HAProxy keeps serving after uninstall" "curl -s -o /dev/null -w '%{http_code}' -H 'Host: t.test' http://127.0.0.1/ | grep -q 50"
 if service hadeck status >/dev/null 2>&1 || pgrep -f 'hadeck (agent|controller)' >/dev/null; then trouble "uninstall stops hadeck"; fi
 echo "ok   uninstall stops hadeck"
+"$B/hadeck.test" -test.v > /tmp/unit 2>&1 || { grep -E '^---|WARNING|ALERT|_test.go' /tmp/unit; trouble "unit tests"; }
+grep -m1 "HAProxy version" /tmp/unit || trouble "unit tests found HAProxy"
+echo "ok   unit tests"
 echo "all passed"

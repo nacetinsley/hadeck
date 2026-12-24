@@ -89,12 +89,12 @@ func TestHAProxyAccepts(t *testing.T) {
 		}
 		pem, _ := selfSigned([]string{"*.example.com"}, 10)
 		certs := map[string]string{"wildcard-example-com": string(pem)}
-		b := a.bundle(st, certs)
+		env := a.report().Env
+		env.LogTarget = "" // or HAProxy warns about the extra section, which has its own mode
 		if name == "log" {
-			env := a.report().Env
 			env.LogTarget = "127.0.0.1:514 local0"
-			b = bundleFor(&Applied{State: st, Certs: certs}, "main", env)
 		}
+		b := bundleFor(&Applied{State: st, Certs: certs}, "main", env)
 		out, err := a.check(b)
 		if err != nil || strings.Contains(out, "WARNING") {
 			t.Errorf("%s: %v\n%s\n%s", name, err, out, b.Cfg)
