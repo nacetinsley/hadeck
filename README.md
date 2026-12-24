@@ -20,7 +20,50 @@ In the container, as root:
 
     ./hadeck install controller
 
-This prints the address and a setup code for choosing the password. In the web interface, go to Locations, choose "Connect a machine", and run the command it shows on each HAProxy machine. The controller's own container can be one of them.
+This prints the address and a setup code for choosing the password. In the web interface, go to Locations, choose "Connect a machine", and run the command it shows on each HAProxy machine. The controller's own container can be one of them. For machines at other sites, see [Connecting machines over Tailscale](#connecting-machines-over-tailscale).
+
+## Connecting machines over Tailscale
+
+Agents connect out to the controller on port 8444. If a machine can't reach the controller directly, for example because it's at another site, put both on the same [Tailscale](https://tailscale.com) network. No ports need forwarding for hadeck, and visitors still reach your websites through ports 80 and 443 as before.
+
+1. **In a Proxmox LXC, give the container the network device Tailscale needs.** Skip this on virtual and physical machines. On the Proxmox host, with your container's number instead of 101:
+
+       pct set 101 --dev0 /dev/net/tun
+       pct shutdown 101
+       pct start 101
+
+   If the container already has a `dev0`, use the next free number, such as `--dev1`.
+
+2. **Install Tailscale on the controller and on each HAProxy machine**, as root, and open the link it prints to sign in. This needs `curl`:
+
+       curl -fsSL https://tailscale.com/install.sh | sh
+       tailscale up
+
+3. **Find the controller's Tailscale address.** On the controller, run `tailscale ip -4`. It starts with `100.`.
+
+4. **Check the connection.** On the HAProxy machine, `tailscale ping 100.x.y.z` should get an answer, using the controller's address.
+
+5. **Connect the machine.** In the web interface, go to Locations and choose "Connect a machine". Copy the hadeck program to the machine and run the command there, with the controller's Tailscale address in it:
+
+       ./hadeck install agent 100.x.y.z:8444 TOKEN
+
+   If you open the web interface at `https://100.x.y.z:8443`, the command already has the right address.
+
+6. **Turn off key expiry** for these machines on the [Machines page](https://console.tailscale.com/admin/machines) of the Tailscale console. Otherwise they drop off the Tailscale network when their keys expire, after 180 days by default. HAProxy keeps running then, but you can't manage the machine, and it can't reach website servers through Tailscale, until you sign in again.
+
+**A machine that's already connected** keeps using its old address. To switch it, change `address` in `/var/lib/hadeck-agent/agent.json` to `100.x.y.z:8444`, then run `systemctl restart hadeck-agent`, or `rc-service hadeck-agent restart` on Alpine.
+
+**If you limit access in Tailscale**, allow the HAProxy machines to reach the controller on TCP port 8444. The controller never connects to them. With the tags `haproxy` and `hadeck` set up, that is this entry in `grants`:
+
+    {"src": ["tag:haproxy"], "dst": ["tag:hadeck"], "ip": ["tcp:8444"]}
+
+**Website servers can be reached through Tailscale too.** Install it on the server and use its `100.` address in the website's settings. The HAProxy machines serving that website must be allowed to reach it.
+
+| Problem | Fix |
+|---|---|
+| `failed to connect to local tailscaled` | Run `systemctl enable --now tailscaled`. In an LXC, do step 1 first. |
+| `tailscale ping` works, but joining times out | Check that a firewall or a Tailscale access rule isn't blocking port 8444 on the controller. |
+| The join token was already used or has expired | Create a new command. Each works once, within an hour. |
 
 ## Updates
 
