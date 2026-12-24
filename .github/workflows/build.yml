@@ -1,0 +1,49 @@
+# Tests every push and pull request, and builds the programs. Each run's page
+# has them to download. Release runs the same checks before publishing.
+name: Build
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: sh test/run.sh
+      - if: failure()
+        run: tail -n 60 build/*.log
+  services:
+    name: Install and update tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: sh test/services.sh
+  build:
+    name: Programs
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: sh package.sh dev
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hadeck-programs
+          path: |
+            dist/hadeck-*
+            !dist/*.tar.gz
+            dist/SHA256SUMS
+            dist/LICENSE
+            dist/THIRD-PARTY-LICENSES
+          if-no-files-found: error
+          retention-days: 14

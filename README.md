@@ -74,7 +74,7 @@ New versions come from either:
 - **GitHub releases.** Choose "Save and check now" on the Updates page once, and hadeck checks every day from then on. It never installs anything by itself. If you use a private fork, enter its name and a fine-grained token for that project only, with Contents set to read-only.
 - **A release file**, `hadeck-VERSION.tar.gz`, made by `./build.sh VERSION` and added on the Updates page.
 
-To publish a version on GitHub, push a tag. The workflow in `.github/workflows/release.yml` tests, builds and publishes it:
+To publish a version on GitHub, push a tag. The workflow in `.github/workflows/release.yml` tests and builds it, and publishes it only if every test passes:
 
     git tag v0.2.0 && git push origin v0.2.0
 
@@ -113,6 +113,8 @@ What has been tested: see "Testing" below. FreeBSD, macOS and Windows builds com
 ## Testing
 
 `test/run.sh` needs Docker and Node. It runs the unit tests against HAProxy 2.6, 3.0 and 3.4, and an end-to-end test with a controller and three machines, including certificates from a local authority. `test/services.sh` tests `hadeck install` and updates, including versions broken on purpose, on real systemd and OpenRC.
+
+GitHub runs both for every push to `main` and every pull request, and builds the programs, which can be downloaded from the run's page for 14 days.
 
 ## License
 
