@@ -138,6 +138,10 @@ func (m *acmeManager) pass() {
 			if err != nil {
 				continue
 			}
+		} else {
+			m.mu.Lock()
+			delete(m.state, id) // an earlier failure no longer matters
+			m.mu.Unlock()
 		}
 		for _, g := range w.groups {
 			if err := m.hub.refreshAutoCert(g, id); err != nil {

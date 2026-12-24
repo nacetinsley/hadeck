@@ -14,13 +14,13 @@ docker run --rm -v "$W:/src:ro" -v "$W/build/svc:/out" -v hadeck-go:/go -v hadec
     mkdir /s$1 && cp -r /src/*.go /src/go.* /src/web /src/package.sh /src/LICENSE /src/THIRD-PARTY-LICENSES /s$1 && cd /s$1
     [ $1 != 0.4.0 ] || sed -i "s/^\tproved := guardUpdate.*/&\n\tlog.Fatal(\"broken on purpose\")/" main.go
     [ $1 != 0.5.0 ] || sed -i "s/^\tcl := pinnedClient(a.cred.Fingerprint)$/\tcl := pinnedClient(\"broken on purpose\")/" agent.go
-    [ $1 = 0.2.0 ] || [ $1 = 0.3.0 ] || grep -q "broken on purpose" *.go || exit 1
+    [ $1 = 0.1.0 ] || [ $1 = 0.2.0 ] || [ $1 = 0.3.0 ] || grep -q "broken on purpose" *.go || exit 1
     OUT=out sh package.sh $1 linux/$(go env GOARCH) >/dev/null || exit 1
     cp out/hadeck-$1.tar.gz /out/ && cp out/hadeck-linux-$(go env GOARCH) /out/hadeck-$1
   }
   rm -f /out/hadeck-0.*
-  one 0.2.0 && for v in 0.3.0 0.4.0 0.5.0; do (one $v) & done; wait
-  for v in 0.2.0 0.3.0 0.4.0 0.5.0; do [ -f /out/hadeck-$v ] || exit 1; done
+  one 0.2.0 && for v in 0.1.0 0.3.0 0.4.0 0.5.0; do (one $v) & done; wait
+  for v in 0.1.0 0.2.0 0.3.0 0.4.0 0.5.0; do [ -f /out/hadeck-$v ] || exit 1; done
   cp /out/hadeck-0.2.0 /out/hadeck'
 set +e
 ctl='
@@ -63,6 +63,11 @@ share ""
 want "gives the shared address back" "! ip addr | grep -q \"inet $vip/\" && [ ! -e /etc/keepalived/keepalived.conf ]"
 share $vip
 want "takes it again" "ip addr | grep -q \"inet $vip/\""
+svc() { if [ -d /run/systemd/system ]; then systemctl $2 $1; else rc-service $1 $2; fi; }
+agent=$(ls /etc/systemd/system /etc/init.d 2>/dev/null | grep -m1 "^hadeck-agent" | sed "s/\.service//")
+svc keepalived stop >/dev/null 2>&1; rm /etc/keepalived/keepalived.conf; svc "$agent" restart >/dev/null 2>&1
+want "sets the shared address up again if a crash prevented it" "ip addr | grep -q \"inet $vip/\""
+api POST updates/upload --data-binary @/b/hadeck-0.1.0.tar.gz >/dev/null; api POST updates/install -d "{}" | grep -q "Clear them" && echo "ok   refuses to go back while an address is shared" || { echo "FAIL went back"; exit 1; }
 before=$(pids)
 (while [ ! -f /tmp/stop ]; do [ "$(curl -s -m 2 -o /dev/null -w "%{http_code}" -H "Host: other.test" http://127.0.0.1/)" = 404 ] || echo miss; sleep .1; done > /tmp/misses) &
 (while [ ! -f /tmp/stop ]; do curl -s -m 2 -o /dev/null -H "Host: t.test" http://127.0.0.1/ || echo "exit $?"; sleep .2; done > /tmp/slow) &

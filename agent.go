@@ -206,6 +206,7 @@ func (a *Agent) run(acmeListen string) error {
 		}
 		go a.share.supervise()
 	}
+	go a.settleShare()
 	if ln, err := net.Listen("tcp", acmeListen); err != nil {
 		log.Printf("agent: can't answer certificate checks: %v", err)
 	} else {
@@ -274,6 +275,29 @@ func (a *Agent) run(acmeListen string) error {
 	}
 }
 
+// settleShare makes keepalived match haproxy.cfg after a start. They can differ
+// if the machine crashed between the two, or if an older hadeck, which ignores
+// the shared address, wrote the file.
+func (a *Agent) settleShare() {
+	last := ""
+	for {
+		a.mu.Lock()
+		var err error
+		if kind, cur := a.diskState(); kind == "ours" {
+			err = a.share.apply(cur)
+		}
+		a.mu.Unlock()
+		if err == nil {
+			return
+		}
+		if err.Error() != last {
+			last = err.Error()
+			log.Printf("agent: setting up the shared address: %v", err)
+		}
+		time.Sleep(30 * time.Second)
+	}
+}
+
 func (a *Agent) serveToken(w http.ResponseWriter, r *http.Request) {
 	a.tokMu.Lock()
 	v, ok := a.tokens[r.URL.Path]
@@ -298,10 +322,11 @@ func (a *Agent) report() Report {
 	defer a.mu.Unlock()
 	kind, cur := a.diskState()
 	r.Disk = kind
-	r.Share = &ShareStatus{}
+	addr := a.share.configured()
 	if kind == "ours" {
-		r.Share = a.share.status(cur)
+		addr, _ = shareIn(cur)
 	}
+	r.Share = a.share.status(addr)
 	switch kind {
 	case "ours":
 		r.Running = idOf(cur)
