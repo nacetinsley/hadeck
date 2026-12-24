@@ -196,6 +196,7 @@ func newID() string { return strconv.FormatInt(time.Now().UnixNano(), 10) }
 type Secrets struct {
 	Cloudflare string `json:"cloudflare"`
 	GitHub     string `json:"github"`
+	Mail       string `json:"mail"`
 }
 
 func (s *Store) secrets() Secrets {

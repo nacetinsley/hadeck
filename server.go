@@ -110,6 +110,20 @@ func (s *WebServer) routes() http.Handler {
 		}
 		return nil, s.edit(func(st *State) error { st.Settings = in; return nil })
 	})
+	alertForm := func(use func(AlertSettings, string) error) handler {
+		return func(r *http.Request) (any, error) {
+			var in struct {
+				AlertSettings
+				Password string
+			}
+			if err := body(r, &in); err != nil {
+				return nil, err
+			}
+			return nil, use(in.AlertSettings, in.Password)
+		}
+	}
+	auth("PUT /api/alerts", alertForm(s.hub.alerts.save))
+	auth("POST /api/alerts/test", alertForm(s.hub.alerts.test))
 	auth("PUT /api/cloudflare", func(r *http.Request) (any, error) {
 		var in struct{ Token string }
 		if err := body(r, &in); err != nil {
@@ -485,7 +499,7 @@ func (s *WebServer) state(*http.Request) (any, error) {
 	return map[string]any{
 		"state": st, "groups": groups, "machines": s.hub.machineStatus(), "health": s.hub.health(),
 		"certs": listCerts(s.hub.store.path("certs")), "acme": s.hub.acme.snapshot(),
-		"cloudflare": s.hub.store.secrets().Cloudflare != "", "agentPort": s.hub.agentPort,
+		"cloudflare": s.hub.store.secrets().Cloudflare != "", "agentPort": s.hub.agentPort, "alerts": s.hub.alerts.status(),
 		"canDiscard": len(s.hub.store.historyIDs()) > 0, "version": version, "latest": latest,
 	}, nil
 }

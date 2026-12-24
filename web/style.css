@@ -56,7 +56,7 @@ textarea.code { font: .8125rem/1.5 ui-monospace, "Cascadia Mono", Consolas, mono
 .check input { margin-top: .22rem; }
 fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: .5rem; }
 legend { padding: 0; margin-bottom: .4rem; }
-.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 1rem; max-width: 38rem; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 1rem; align-items: start; max-width: 38rem; }
 
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
 .pad { padding: 1.25rem; display: grid; gap: 1.1rem; }
