@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 )
 
 func srv(a string, p int) Server { return Server{Address: a, Port: p} }
@@ -383,6 +385,56 @@ func TestReleases(t *testing.T) {
 	}{{"1.10.0", "1.9.9", true}, {"1.0.0", "1.0.0", false}, {"0.9.0", "1.0.0", false}, {"2.0.0", "dev", false}, {"", "1.0.0", false}} {
 		if newer(c.a, c.b) != c.ok {
 			t.Error(c)
+		}
+	}
+}
+
+// A machine that crashes and returns must not leave a change hanging.
+func TestLostJobIsSentAgain(t *testing.T) {
+	store, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := newHub(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.machines["m"] = &Machine{ID: "m", Group: "main", KeyHash: hashKey("k")}
+	h.link("m").report, h.link("m").seen = &Report{}, time.Now()
+	srv := httptest.NewServer(h.agentRoutes())
+	defer srv.Close()
+	call := func(path string, in, out any, wait time.Duration) int {
+		b, _ := json.Marshal(in)
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
+		defer cancel()
+		r, _ := http.NewRequestWithContext(ctx, "POST", srv.URL+path, bytes.NewReader(b))
+		r.Header.Set("Authorization", "Bearer m.k")
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			return 0
+		}
+		defer resp.Body.Close()
+		if out != nil {
+			json.NewDecoder(resp.Body).Decode(out)
+		}
+		return resp.StatusCode
+	}
+	for _, kind := range []string{"apply", "update"} {
+		done := make(chan error, 1)
+		go func() {
+			_, err := h.do("m", Job{Kind: kind}, 10*time.Second)
+			done <- err
+		}()
+		var first, second, third Job
+		call("/agent/poll", nil, &first, 5*time.Second) // and then the machine crashes
+		call("/agent/poll", nil, &second, 500*time.Millisecond)
+		call("/agent/poll", nil, &third, 500*time.Millisecond)
+		if first.ID == "" || (second.ID == first.ID) != (kind == "apply") || third.ID != "" {
+			t.Errorf("%s: sent as %q, %q, %q", kind, first.ID, second.ID, third.ID)
+		}
+		call("/agent/result/"+first.ID, Result{OK: true}, nil, 5*time.Second)
+		if err := <-done; err != nil {
+			t.Errorf("%s: %v", kind, err)
 		}
 	}
 }

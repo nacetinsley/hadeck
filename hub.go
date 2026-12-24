@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
@@ -52,6 +53,7 @@ type pending struct {
 	job    Job
 	result chan Result
 	gone   context.Context
+	again  bool // was sent a second time
 }
 
 // Rollout is progress shown while a location changes, and its outcome after.
@@ -308,6 +310,8 @@ func (h *Hub) join(r *http.Request) (any, error) {
 
 // poll holds an agent's request open until there is work for it.
 func (h *Hub) poll(w http.ResponseWriter, r *http.Request, id string) {
+	// Go only notices that a caller hung up once the request is read to the end.
+	io.Copy(io.Discard, r.Body)
 	ctx, cancel := context.WithTimeout(r.Context(), pollHold)
 	defer cancel()
 	h.mu.Lock()
@@ -316,6 +320,18 @@ func (h *Hub) poll(w http.ResponseWriter, r *http.Request, id string) {
 		l.stopPoll() // an older request may be a dead connection
 	}
 	l.stopPoll = cancel
+	// An agent only asks for work when it has none. A job it still owes us went
+	// to a connection that had died, or was lost in a crash, so send it again,
+	// once. Repeating an update could undo what the first one did.
+	for _, p := range h.waiting {
+		if strings.HasPrefix(p.job.ID, id+"-") && !p.again && p.job.Kind != "update" && p.gone.Err() == nil {
+			p.again = true
+			h.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(p.job)
+			return
+		}
+	}
 	h.mu.Unlock()
 	for {
 		select {
