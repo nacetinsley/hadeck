@@ -448,3 +448,21 @@ func TestLostJobIsSentAgain(t *testing.T) {
 		}
 	}
 }
+
+func TestLocationNamesStayInTheirFolder(t *testing.T) {
+	store, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"../secrets", "a/b", "..", "", "A"} {
+		if _, err := store.applied(id); err == nil {
+			t.Errorf("read a file for %q", id)
+		}
+		if store.setApplied(id, Applied{}) == nil {
+			t.Errorf("wrote a file for %q", id)
+		}
+	}
+	if a, err := store.applied("main"); a != nil || err != nil {
+		t.Error("a location without a configuration is fine", err)
+	}
+}

@@ -133,6 +133,9 @@ func (s *Store) update(fn func(*State) error) error {
 
 // applied returns nil if nothing was ever applied to the location.
 func (s *Store) applied(group string) (*Applied, error) {
+	if !reID.MatchString(group) { // it becomes a file name
+		return nil, fmt.Errorf("location ID %q is not valid", group)
+	}
 	var a Applied
 	err := readJSON(s.path("applied", group+".json"), &a)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -148,6 +151,9 @@ func (s *Store) applied(group string) (*Applied, error) {
 }
 
 func (s *Store) setApplied(group string, a Applied) error {
+	if !reID.MatchString(group) {
+		return fmt.Errorf("location ID %q is not valid", group)
+	}
 	return writeJSON(s.path("applied", group+".json"), a)
 }
 
