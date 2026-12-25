@@ -186,7 +186,7 @@ The controller sends the emails, so it can't report that it's down itself or has
 
 ## Good to know
 
-- Website passwords are stored as bcrypt hashes with a low cost, because HAProxy checks them on every request. Use long ones that aren't used anywhere else. Ones set before 0.6.0 are SHA-512 hashes until you type them again. Versions before 0.6.0 don't accept the new ones.
+- Website passwords are stored as bcrypt hashes with a low cost, because HAProxy checks them on every request. Use long ones that aren't used anywhere else. Ones set before 0.6.0 are SHA-512 hashes until you type them again. Versions before 0.6.0 don't accept the new ones. Remove them and apply before you go back to one of those versions, then enter them again. hadeck won't go back while a website still has one.
 - The controller holds every private key, the Cloudflare token and the password for email alerts. Back up `/var/lib/hadeck` and protect it.
 - Whoever can publish releases to the GitHub project chooses what the Updates page offers. Checksums catch damaged files, not a compromised GitHub account.
 - Agents do what the controller says, and they run as root to manage HAProxy. Whoever controls the controller controls those machines.

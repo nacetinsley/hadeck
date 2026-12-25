@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -537,6 +538,96 @@ func TestNamesStayInTheirFolder(t *testing.T) {
 	}
 	if a, err := store.applied("main"); a != nil || err != nil {
 		t.Error("a location without a configuration is fine", err)
+	}
+}
+
+// Going back to a version from before 0.6.0 is refused while a website has a
+// password that version would call damaged.
+func TestOldVersionsDontGetNewPasswords(t *testing.T) {
+	defer func(v string) { version = v }(version)
+	version = "0.6.0"
+	const older = "$6$rounds=1000$ab$PjG1Vkf5LHNL84dByLtuSYjVz6Hy575FC7tz8wX4DtJ2WMsZQu0/miZCNEiAa8uwa8QG5xPQJgcyUioQ0Ac/G/"
+	// A release for some other system, so that an install that isn't refused
+	// stops before it touches the running program.
+	other := "hadeck-linux-amd64"
+	if runtime.GOOS == "linux" {
+		other = "hadeck-freebsd-amd64"
+	}
+	install := func(saved, inService bool, hash, to string) error {
+		t.Helper()
+		store, err := openStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := newHub(store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		with, without := fullState(), fullState()
+		for _, st := range []*State{&with, &without} {
+			for i := range st.Sites {
+				if st.Sites[i].ID == "wild" {
+					st.Sites[i].Users = []User{{Name: "ann", Hash: hash}}
+					if st == &without {
+						st.Sites[i].Users = nil
+					}
+				}
+			}
+			if err := st.normalize(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pick := func(yes bool) State {
+			if yes {
+				return with
+			}
+			return without
+		}
+		if err := writeJSON(store.path("state.json"), pick(saved)); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.setApplied("main", Applied{State: pick(inService)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.storeRelease(bytes.NewReader(releaseFile(to, other, "x", ""))); err != nil {
+			t.Fatal(err)
+		}
+		_, err = h.installRelease()
+		return err
+	}
+	current, err := visitorHash("long enough")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := func(err error) bool {
+		return err != nil && strings.Contains(err.Error(), "website passwords") && strings.Contains(err.Error(), "Wild")
+	}
+	if err := install(true, true, current, "0.5.9"); !refused(err) {
+		t.Error("going back with a new password saved and in service:", err)
+	}
+	if err := install(true, false, current, "0.5.9"); !refused(err) {
+		t.Error("going back with a new password saved but not applied:", err)
+	}
+	if err := install(false, true, current, "0.5.9"); !refused(err) {
+		t.Error("going back with a new password still in service:", err)
+	}
+	// None of these may be refused for the password. They get as far as
+	// looking for the controller's program, which the test release lacks.
+	passed := func(err error) bool {
+		return err != nil && strings.Contains(err.Error(), "no program for the controller's system")
+	}
+	if err := install(false, false, current, "0.5.9"); !passed(err) {
+		t.Error("going back after the passwords were removed:", err)
+	}
+	if err := install(true, true, older, "0.5.9"); !passed(err) {
+		t.Error("going back with only older passwords:", err)
+	}
+	if err := install(true, true, current, "0.6.1"); !passed(err) {
+		t.Error("moving to a newer version:", err)
+	}
+	version = "0.7.0"
+	if err := install(true, true, current, "0.6.0"); !passed(err) {
+		t.Error("going back to a version that accepts them:", err)
 	}
 }
 
