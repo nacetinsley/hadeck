@@ -34,6 +34,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: sh test/services.sh
+  vulnerabilities:
+    name: Known vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # If this fails on Go itself, raise the version in go.mod.
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 .
   freebsd:
     name: FreeBSD
     runs-on: ubuntu-latest
