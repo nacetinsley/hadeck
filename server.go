@@ -145,6 +145,31 @@ func (s *WebServer) routes() http.Handler {
 		return map[string]any{"zones": zones}, s.hub.store.editSecrets(func(x *Secrets) { x.Cloudflare = in.Token })
 	})
 
+	auth("PUT /api/failover-token", func(r *http.Request) (any, error) {
+		var in struct{ Token string }
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		in.Token = strings.TrimSpace(in.Token)
+		zones := []string{}
+		if in.Token != "" {
+			if hasControl(in.Token, false) {
+				return nil, bad("That is not a valid token")
+			}
+			var err error
+			if zones, err = cloudflareZones(r.Context(), in.Token); err != nil {
+				return nil, bad("%s", err)
+			}
+			if len(zones) == 0 {
+				return nil, bad("That token works but can't see any domains. Give it Zone: Read and DNS: Edit for the domains that use failover.")
+			}
+		}
+		return map[string]any{"zones": zones}, s.hub.store.editSecrets(func(x *Secrets) { x.Failover = in.Token })
+	})
+	auth("POST /api/sites/{id}/return", func(r *http.Request) (any, error) {
+		return nil, s.hub.switchBack(r.PathValue("id"))
+	})
+
 	auth("POST /api/groups", func(r *http.Request) (any, error) {
 		var in struct{ Name string }
 		if err := body(r, &in); err != nil {
@@ -518,7 +543,8 @@ func (s *WebServer) state(*http.Request) (any, error) {
 		"twoFactor": auth.Totp != "", "recoveryLeft": len(auth.Recovery), "traffic": s.hub.traffic.lastHour(time.Now()),
 		"state": st, "groups": groups, "machines": s.hub.machineStatus(), "health": s.hub.health(),
 		"certs": listCerts(s.hub.store.path("certs")), "acme": s.hub.acme.snapshot(),
-		"cloudflare": s.hub.store.secrets().Cloudflare != "", "agentPort": s.hub.agentPort, "alerts": s.hub.alerts.status(),
+		"cloudflare": s.hub.store.secrets().Cloudflare != "",
+		"failover":   s.hub.failover(), "failoverToken": s.hub.store.secrets().Failover != "", "agentPort": s.hub.agentPort, "alerts": s.hub.alerts.status(),
 		"canDiscard": len(s.hub.store.historyIDs()) > 0, "version": version, "latest": latest,
 	}, nil
 }

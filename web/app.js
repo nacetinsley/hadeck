@@ -201,7 +201,19 @@ pages.websites = main => {
   return v;
 };
 
-const groupsPicker = s => h("fieldset", 0, h("legend", 0, "Locations"), S.state.groups.map(g => h("label.check", 0, h("input", { type: "checkbox", checked: s.groups.includes(g.id), onchange: e => s.groups = e.target.checked ? [...s.groups, g.id] : s.groups.filter(x => x !== g.id) }), g.name)));
+const groupsPicker = (s, onchange) => h("fieldset", 0, h("legend", 0, "Locations"), S.state.groups.map(g => h("label.check", 0, h("input", { type: "checkbox", checked: s.groups.includes(g.id), onchange: e => { s.groups = e.target.checked ? [...s.groups, g.id] : s.groups.filter(x => x !== g.id); onchange?.(); } }), g.name)));
+// Where a website with failover is being served from, as the backup location's machines report it.
+function failoverStatus(s, v, slot) {
+  if (!v) return h("p.small.muted", 0, "Failover starts when you apply.");
+  const f = s.failover, main = groupName(f.main), backup = groupName(f.backup);
+  const back = label => h("div", 0, h("button", { type: "button", onclick: () => confirmThen("Point DNS at " + main + " again?", v.mainOk ? "Visitors go back to " + main + " as their DNS catches up." : main + " isn't answering right now. If it still isn't in a minute, DNS switches to " + backup + " again.", "Switch back", async () => { await api("POST", "sites/" + s.id + "/return"); toast("DNS points at " + main + " again"); }, !v.mainOk) }, label));
+  return [
+    !v.watching ? h("p.small.warn", 0, "No machine at " + backup + " is connected, so nobody is watching " + main + " from here. Machines that are running keep watching by themselves.")
+      : v.at === "backup" ? h("div.note", 0, h("p", 0, "DNS points at " + backup + (v.since ? " since " + when(v.since) : "") + ". " + (v.ready ? main + " is working again." : v.mainOk ? main + " is answering again." : main + " isn't answering.") + (f.manual ? "" : " It switches back by itself once " + main + " has worked for 5 minutes.")), back("Switch back to " + main + " now"))
+      : v.at === "main" ? h("p.small." + (v.mainOk ? "good" : "bad"), 0, v.mainOk ? "DNS points at " + main + ", and " + plural(v.watching, "machine") + " at " + backup + (v.watching === 1 ? " is" : " are") + " watching it." : main + " isn't answering the machines at " + backup + ". DNS switches after about a minute of that.")
+      : !v.error && h("p.small.muted", 0, "Checking where DNS points."),
+    v.error && h("div.note.error", 0, h("p", 0, "Failover can't work: " + v.error + (v.from ? " (seen from " + v.from + ")" : "")))];
+}
 const newServer = () => ({ address: "", port: 80, tls: false, tlsVerify: false, weight: 100, backup: false, disabled: false });
 const newPool = () => ({ servers: [newServer()], balance: "roundrobin", sticky: false, healthPath: "", hostHeader: "", customLines: "" });
 // tcp: for a service, where HTTPS and a usual port mean nothing.
@@ -261,8 +273,21 @@ pages.website = (main, id) => {
   const s = isNew ? { name: "", domains: [], groups: [filter.group || S.state.groups[0].id], status: "live", kind: "proxy", tls: "acme", redirectHttps: true, hsts: false, allow: [], users: [], limitRequests: 0, limitSeconds: 0, redirectTo: "", redirectKeep: true, redirectCode: 302, pool: newPool(), paths: [] } : structuredClone(src);
   if (!s.pool.servers.length) s.pool.servers.push(newServer());
   s.redirectCode ||= 302; s.users ||= []; s.limitRequests ||= 0;
-  const slot = h("div"), dest = h("div.form"), secure = h("div.form"), paths = h("div.form"), protect = h("div.form");
+  const slot = h("div"), dest = h("div.form"), secure = h("div.form"), paths = h("div.form"), protect = h("div.form"), fail = h("div.form"), failNow = h("div.form");
+  s.failover ||= { main: "", backup: "", manual: false };
   let users;
+  const drawFail = () => { const f = s.failover, gs = S.state.groups.filter(g => s.groups.includes(g.id));
+    if (!gs.some(g => g.id === f.main)) f.main = "";
+    if (!f.main) f.backup = ""; else if (f.backup === f.main || !gs.some(g => g.id === f.backup)) f.backup = gs.find(g => g.id !== f.main)?.id || "";
+    const noAddress = [f.main, f.backup].filter(x => x && !S.state.groups.find(g => g.id === x).publicAddress);
+    fail.replaceChildren(...[h("h2", 0, "If a location fails"),
+      gs.length < 2 ? h("p.muted", 0, "Choose two locations for this website above, and its DNS can switch to the second one when the first stops answering.") : [
+        select(f, "main", "Main location", [["", "No failover"], ...gs.map(g => [g.id, g.name])], { onchange: drawFail, hint: f.main ? "" : "Where its DNS normally points." }),
+        f.main && select(f, "backup", "Backup location", gs.filter(g => g.id !== f.main).map(g => [g.id, g.name]), { onchange: drawFail, hint: "Its machines keep opening this website through the main location. After about a minute without an answer, they point the DNS records at Cloudflare to themselves. That also works while the controller is down." }),
+        f.main && check(f, "manual", "Stay at the backup location until I switch back", { hint: "For websites that store data. Otherwise DNS goes back once the main location has worked for 5 minutes." }),
+        f.main && h("p.small.muted", 0, "hadeck doesn't copy the website or its data to the backup location. The servers there must be ready to take over."),
+        f.main && !S.failoverToken && h("div.note", 0, h("p", 0, "Add a Cloudflare token for failover in ", h("a", { href: "#/settings" }, "Settings"), ".")),
+        ...noAddress.map(x => h("div.note", 0, h("p", 0, "Enter the public address of " + groupName(x) + " in ", h("a", { href: "#/location/" + x }, "its settings"), " first.")))]].flat().filter(Boolean)); };
   const drawProtect = () => protect.replaceChildren(h("h2", 0, "Who can visit"), ...(s.kind === "proxy" ? [users = usersEditor(s), limitEditor(s)] : []),
     area(s, "allow", "Only allow these addresses", { placeholder: "192.168.0.0/16", hint: "One address or range per line. Leave empty to allow everyone." }));
   const drawPaths = () => paths.replaceChildren(...s.paths.map((p, i) => h("div.path", 0,
@@ -288,17 +313,21 @@ pages.website = (main, id) => {
     if (body.kind === "redirect") { body.pool = { ...newPool(), servers: [] }; body.paths = []; }
     await api(isNew ? "POST" : "PUT", "sites" + (isNew ? "" : "/" + id), body); await refresh(); toast("Saved. It goes live when you apply."); location.hash = "#/websites";
   }); };
-  drawDest(); drawProtect(); drawTLS();
+  drawDest(); drawProtect(); drawTLS(); drawFail();
+  const now = live(failNow, () => [S.failover[id], src?.failover], () => !isNew && src.failover?.main && failoverStatus(src, S.failover[id], slot));
+  now();
   main.replaceChildren(h("div.head", 0, h("h1", 0, isNew ? "Add website" : src.name), !isNew && h("a.button", { href: "#/traffic/" + id }, "Traffic and requests")), h("form.form", { onsubmit: save },
     h("section.panel.pad", 0,
       area(s, "domains", "Domains", { placeholder: "example.com\nwww.example.com", required: true, hint: "One per line. *.example.com matches every name directly or further below it." }),
       input(s, "name", "Name", { hint: "Optional. Shown in this interface only." }),
-      S.state.groups.length > 1 && groupsPicker(s),
+      S.state.groups.length > 1 && groupsPicker(s, drawFail),
       select(s, "status", "Status", [["live", "Live"], ["maintenance", "Show a maintenance page"], ["off", "Turned off"]])),
     h("section.panel.pad", 0, dest), h("section.panel.pad", 0, secure), h("section.panel.pad", 0, protect),
+    S.state.groups.length > 1 && h("section.panel.pad", 0, fail, failNow),
     h("section.panel.pad", 0, h("details", 0, h("summary", 0, "More options"), h("div.form", 0, poolOptions(s.pool)))),
     slot, h("div.row", 0, h("button.primary", 0, "Save website"), h("a.button", { href: "#/websites" }, "Cancel"),
       !isNew && h("button.danger", { type: "button", onclick: () => confirmThen("Delete " + src.name + "?", "It stays live until you apply the change.", "Delete website", async () => { await api("DELETE", "sites/" + id); location.hash = "#/websites"; }) }, "Delete website"))));
+  return { update: now };
 };
 
 // ---- traffic and recent requests
@@ -535,6 +564,9 @@ pages.location = (main, id) => {
     h("section.panel.pad", 0, h("h2", 0, "Shared address"),
       input(g, "sharedAddress", "Address", { placeholder: "192.168.1.50", spellcheck: "false", hint: "Optional. One machine here has this extra address, and another takes over within seconds if that machine or its HAProxy stops. Then point your DNS or port forwarding at it." }),
       h("p.small.muted", 0, "Choose a free address in the machines' own network, outside the range your router hands out. Every machine here needs keepalived installed. It only helps with two or more machines, ideally on different hardware.")),
+    h("section.panel.pad", 0, h("h2", 0, "Public address"),
+      h("div.two", 0, input(g, "publicAddress", "IPv4 address", { placeholder: "203.0.113.5", spellcheck: "false" }), input(g, "publicAddress6", "IPv6 address", { placeholder: "2001:db8::5", spellcheck: "false", hint: "Optional" })),
+      h("p.small.muted", 0, "Where visitors on the internet reach this location, on ports 80 and 443. Only needed for websites that switch to another location when one fails: their DNS records are pointed at this address.")),
     h("section.panel.pad", 0, h("div.two", 0, n("httpPort", "HTTP port"), n("httpsPort", "HTTPS port"), n("connectTimeout", "Connect timeout", "Seconds"), n("serverTimeout", "Response timeout", "Seconds"), n("tunnelTimeout", "WebSocket timeout", "Seconds"), n("maxConn", "Maximum connections")),
       check(g, "ipv6", "Also listen on IPv6", { hint: "The machines need IPv6 turned on." })),
     h("section.panel.pad", 0, h("h2", 0, "Recent requests"),
@@ -729,7 +761,7 @@ function twoFactor() {
   });
 }
 pages.settings = main => {
-  const al = { ...structuredClone(S.alerts), password: "" }, sA = h("div"), a = structuredClone(S.state.settings), cf = { token: "" }, pw = { current: "", password: "" }, [s1, s2, s3, s4] = [0, 0, 0, 0].map(() => h("div"));
+  const al = { ...structuredClone(S.alerts), password: "" }, sA = h("div"), a = structuredClone(S.state.settings), cf = { token: "" }, fo = { token: "" }, sF = h("div"), pw = { current: "", password: "" }, [s1, s2, s3, s4] = [0, 0, 0, 0].map(() => h("div"));
   const staging = "https://acme-staging-v02.api.letsencrypt.org/directory", known = ["https://acme-v02.api.letsencrypt.org/directory", staging];
   const file = h("input", { type: "file", accept: ".json", "aria-label": "Backup file" });
   const ports = { tls: 465, starttls: 587, none: 25 }, mailBox = h("div.form"), failBox = h("div");
@@ -760,6 +792,10 @@ pages.settings = main => {
       input(cf, "token", "API token", { type: "password", autocomplete: "off" }), s2,
       h("div.row", 0, h("button.primary", { onclick: e => act(e.target, s2, async () => { if (!cf.token.trim()) throw new Refused("Enter a token first"); const r = await api("PUT", "cloudflare", cf); await refresh(); await route(); toast("Token works for " + list(r.zones)); }) }, "Save token"),
         S.cloudflare && h("button.danger", { onclick: () => confirmThen("Remove the Cloudflare token?", "Certificates checked through DNS can't be renewed without it.", "Remove token", async () => { await api("PUT", "cloudflare", { token: "" }); await refresh(); route(); }) }, "Remove token"))),
+    h("section.panel.pad", 0, h("h2", 0, "Failover"), h("p", 0, S.failoverToken ? "A token is saved. Enter a new one to replace it." : "Needed for websites that switch to a backup location. Create a separate Cloudflare API token with Zone: Read and DNS: Edit, for only the domains that use failover. It is stored on the machines at backup locations, so they can change DNS without the controller."),
+      input(fo, "token", "API token", { type: "password", autocomplete: "off" }), sF,
+      h("div.row", 0, h("button.primary", { onclick: e => act(e.target, sF, async () => { if (!fo.token.trim()) throw new Refused("Enter a token first"); const r = await api("PUT", "failover-token", fo); await refresh(); await route(); toast("Token works for " + list(r.zones)); }) }, "Save token"),
+        S.failoverToken && h("button.danger", { onclick: () => confirmThen("Remove the failover token?", "Websites stay where their DNS points now, and no longer switch.", "Remove token", async () => { await api("PUT", "failover-token", { token: "" }); await refresh(); route(); }) }, "Remove token"))),
     h("section.panel.pad", 0, h("h2", 0, "Password"), input(pw, "current", "Current password", { type: "password", autocomplete: "current-password" }), input(pw, "password", "New password", { type: "password", autocomplete: "new-password", hint: "At least 10 characters. Signs out everyone else." }), s3,
       h("div", 0, h("button.primary", { onclick: e => act(e.target, s3, async () => { await api("POST", "password", pw); await route(); toast("Password changed"); }) }, "Change password"))),
     h("section.panel.pad", 0, h("h2", 0, "Two-factor sign-in"), h("p", 0, S.twoFactor ? "On. Signing in takes your password and a code from your phone. " + (S.recoveryLeft ? "You have " + plural(S.recoveryLeft, "recovery code") + " left." : "You have no recovery codes left. Turn it off and on again to get new ones.") : "Off. With it on, signing in also takes a code from an app on your phone, so a stolen password isn't enough."),

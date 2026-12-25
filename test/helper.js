@@ -25,13 +25,17 @@ require("net").createServer(c => {
   });
 }).listen(8025);
 http.createServer((q, s) => { if (q.url.startsWith("/mail-")) mailDown = q.url === "/mail-down"; s.end(JSON.stringify(mails)); }).listen(8026);
-const recs = {}; let n = 0;
+const recs = {}, addrs = []; let n = 0;
 http.createServer((q, s) => {
   let b = ""; q.on("data", d => b += d).on("end", async () => {
     const ok = r => s.end(JSON.stringify({ success: true, errors: [], result: r }));
     if (q.headers.authorization !== "Bearer good-token") { s.statusCode = 403; return s.end('{"success":false,"errors":[{"message":"Invalid API token"}]}'); }
     const u = new URL(q.url, "http://x");
     if (u.pathname === "/zones") { const w = u.searchParams.get("name"); return ok(!w || w === "dns.test" ? [{ id: "z1", name: "dns.test", name_servers: [] }] : []); }
+    // Address records, for failover. The test puts them there through /seed.
+    if (u.pathname === "/seed") { addrs.length = 0; addrs.push(...JSON.parse(b)); return ok(addrs); }
+    if (u.pathname === "/zones/z1/dns_records" && q.method === "GET") return ok(addrs);
+    if (q.method === "PATCH") { const a = addrs.find(a => a.id === u.pathname.split("/").pop()); if (!a) { s.statusCode = 404; return s.end('{"success":false,"errors":[{"message":"Record not found"}]}'); } a.content = JSON.parse(b).content; return ok(a); }
     const chall = (p, d) => fetch("http://challtestsrv:8055/" + p, { method: "POST", body: JSON.stringify(d) });
     if (q.method === "POST") { const r = JSON.parse(b); recs[++n] = r.name; await chall("set-txt", { host: r.name + ".", value: r.content }); return ok({ id: String(n) }); }
     if (q.method === "DELETE") { const id = u.pathname.split("/").pop(); await chall("clear-txt", { host: recs[id] + "." }); delete recs[id]; return ok({ id }); }

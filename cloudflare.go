@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -79,22 +78,12 @@ func cloudflareZones(ctx context.Context, token string) ([]string, error) {
 // cloudflareTXT publishes a TXT record, waits until the zone's own nameservers
 // serve it, and returns a function that removes it.
 func cloudflareTXT(ctx context.Context, token, name, value string) (func(), error) {
-	var zone cfZone
-	labels := strings.Split(name, ".")
-	for i := 1; i < len(labels)-1 && zone.ID == ""; i++ {
-		var found []cfZone
-		if err := cfCall(ctx, token, "GET", "/zones?name="+url.QueryEscape(strings.Join(labels[i:], ".")), nil, &found); err != nil {
-			return nil, err
-		}
-		if len(found) > 0 {
-			zone = found[0]
-		}
-	}
-	if zone.ID == "" {
-		return nil, fmt.Errorf("the Cloudflare token can't see a zone for %s", strings.TrimPrefix(name, "_acme-challenge."))
+	zone, err := cfZoneFor(ctx, token, strings.TrimPrefix(name, "_acme-challenge."))
+	if err != nil {
+		return nil, err
 	}
 	var rec struct{ ID string }
-	err := cfCall(ctx, token, "POST", "/zones/"+zone.ID+"/dns_records",
+	err = cfCall(ctx, token, "POST", "/zones/"+zone.ID+"/dns_records",
 		map[string]any{"type": "TXT", "name": name, "content": value, "ttl": 60}, &rec)
 	if err != nil {
 		return nil, err
