@@ -143,6 +143,17 @@ Under "Who can visit" on a website's page:
 
 If a proxy or CDN such as Cloudflare is in front, list its addresses under "Trusted proxies" in the location's settings. Otherwise all visitors share a few addresses, and one limit.
 
+## Headers
+
+Under "Headers" on a website's page, set or remove headers without writing HAProxy directives:
+
+- **On requests to your servers**, for example to send an API key the visitor doesn't have, or to remove a header your app shouldn't trust.
+- **On answers to visitors**, for example to set `X-Frame-Options` or `Content-Security-Policy`, or to remove `Server`.
+
+Setting a header replaces one that is already there. The value is sent exactly as typed, so `%` and `$` mean nothing special. The rules apply to every path of the website, and answers include HAProxy's own, such as the page for when your servers can't be reached. They don't apply to redirects, to the maintenance page, or to visitors turned away before they reach your servers, such as those who are over the request limit.
+
+`Host` has its own field, "Host name to send". `X-Forwarded-For` and the headers that say how a message is sent, such as `Content-Length` and `Connection`, can't be changed. For anything else, such as a value that depends on the request, use "Extra HAProxy directives".
+
 ## Your own maintenance and error pages
 
 Under "Your own maintenance and error pages" on a website's page, paste the HTML for:

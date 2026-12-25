@@ -38,7 +38,8 @@ func fullState() State {
 	st.Groups[0].ExtraSections = "listen mysql\n    mode tcp\n    bind 127.0.0.1:33060\n    server a 127.0.0.1:3306"
 	st.Sites = []Site{
 		{ID: "blog", Name: "Bob's \"blog\" # {x}", Domains: []string{"Blog.Example.com.", "www.example.com"}, TLS: "acme", RedirectHTTPS: true, HSTS: true,
-			Pool: Pool{Servers: []Server{srv("127.0.0.1", 8001), {Address: "::1", Port: 8002, Backup: true, Weight: 5}}, HealthPath: "/health?x=1&y=2", Sticky: true},
+			Headers: []Header{{On: "request", Action: "set", Name: "X-Api_Key", Value: `it's "100%" $HOME %[src] \ #`}, {On: "request", Action: "remove", Name: "X-Debug"}, {On: "response", Action: "set", Name: "X-Api_Key", Value: "x"}, {On: "response", Action: "remove", Name: "Server"}},
+			Pool:    Pool{Servers: []Server{srv("127.0.0.1", 8001), {Address: "::1", Port: 8002, Backup: true, Weight: 5}}, HealthPath: "/health?x=1&y=2", Sticky: true},
 			Paths: []Path{{Path: "/api/", Strip: true, Pool: Pool{Servers: []Server{{Address: "localhost", Port: 9443, TLS: true, TLSVerify: true}}}},
 				{Path: "/api/v2.0", Pool: Pool{Servers: []Server{{Address: "10.1.1.1", Port: 443, TLS: true, Disabled: true}}, HostHeader: "in.example.com:8443", CustomLines: "http-request set-header X-A b"}}}},
 		{ID: "wild", Name: "Wild", Domains: []string{"*.example.com"}, TLS: "cert", ErrorPage: trickyPage, Allow: []string{"192.168.0.0/16", "::1"}, Users: []User{{Name: "a.b@c", Password: "it's \"$HOME\" #1"}}, LimitRequests: 50, LimitSeconds: 10, Pool: Pool{Servers: []Server{srv("127.0.0.1", 8003)}, Balance: "leastconn"}},
@@ -155,9 +156,30 @@ func TestRejectsBadInput(t *testing.T) {
 		"no servers":       func(s *State) { s.Sites[0].Pool.Servers = nil },
 		"acme http":        func(s *State) { s.Settings.AcmeDirectory = "http://x" },
 		"trusted":          func(s *State) { s.Groups[0].TrustedProxies = []string{"x"} },
-		"page control":     func(s *State) { s.Sites[0].MaintenancePage = "<p>a\x00b" },
-		"page not text":    func(s *State) { s.Sites[0].ErrorPage = "<p>\xff\xfe" },
-		"page too long":    func(s *State) { s.Sites[0].ErrorPage = strings.Repeat("x", maxPage+1) },
+		"header name": func(s *State) {
+			s.Sites[0].Headers = []Header{{On: "response", Action: "set", Name: "X-A: b\r\nX-C", Value: "d"}}
+		},
+		"header space": func(s *State) { s.Sites[0].Headers = []Header{{On: "response", Action: "remove", Name: "X-A if"}} },
+		"header newline": func(s *State) {
+			s.Sites[0].Headers = []Header{{On: "response", Action: "set", Name: "X-A", Value: "b\nglobal"}}
+		},
+		"header no value": func(s *State) { s.Sites[0].Headers = []Header{{On: "request", Action: "set", Name: "X-A", Value: " "}} },
+		"header twice": func(s *State) {
+			s.Sites[0].Headers = []Header{{On: "request", Action: "set", Name: "X-A", Value: "b"}, {On: "request", Action: "remove", Name: "x-a"}}
+		},
+		"header framing": func(s *State) {
+			s.Sites[0].Headers = []Header{{On: "response", Action: "remove", Name: "Content-Length"}}
+		},
+		"header host": func(s *State) {
+			s.Sites[0].Headers = []Header{{On: "request", Action: "set", Name: "HOST", Value: "x"}}
+		},
+		"header where": func(s *State) {
+			s.Sites[0].Headers = []Header{{On: "frontend", Action: "set", Name: "X-A", Value: "x"}}
+		},
+		"header action": func(s *State) { s.Sites[0].Headers = []Header{{On: "request", Action: "add", Name: "X-A", Value: "x"}} },
+		"page control":  func(s *State) { s.Sites[0].MaintenancePage = "<p>a\x00b" },
+		"page not text": func(s *State) { s.Sites[0].ErrorPage = "<p>\xff\xfe" },
+		"page too long": func(s *State) { s.Sites[0].ErrorPage = strings.Repeat("x", maxPage+1) },
 	}
 	for name, f := range cases {
 		st := fullState()
@@ -172,21 +194,62 @@ func TestRejectsBadInput(t *testing.T) {
 	}
 }
 
-// Visitors must get a page of the person's own exactly as it was typed, and
-// whole, from a real HAProxy.
-func TestOwnPages(t *testing.T) {
-	bin := findHAProxy()
-	if bin == "" {
-		t.Skip("haproxy not installed")
-	}
+func freePort(t *testing.T) *net.TCPAddr {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := l.Addr().String()
-	l.Close()
-	st := defaultState()
-	st.Groups[0].HTTPPort, st.Groups[0].HTTPSPort = l.Addr().(*net.TCPAddr).Port, 1
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr)
+}
+
+// serve runs a real HAProxy with cfg until the test ends, and returns a way to
+// ask it for a page as a visitor would.
+func serve(t *testing.T, cfg string, addr *net.TCPAddr, headers map[string]string) func(host, path string) (*http.Response, string) {
+	bin := findHAProxy()
+	if bin == "" {
+		t.Skip("haproxy not installed")
+	}
+	file := filepath.Join(t.TempDir(), "haproxy.cfg")
+	if err := os.WriteFile(file, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "-db", "-f", file)
+	out := &bytes.Buffer{}
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	return func(host, path string) (*http.Response, string) {
+		t.Helper()
+		req, _ := http.NewRequest("GET", "http://"+addr.String()+path, nil)
+		req.Host = host
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		var res *http.Response
+		var err error
+		for i := 0; i < 50; i++ {
+			if res, err = http.DefaultClient.Do(req); err == nil {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if err != nil {
+			t.Fatalf("%v\n%s\n%s", err, out, cfg)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res, string(b)
+	}
+}
+
+// Visitors must get a page of the person's own exactly as it was typed, and
+// whole, from a real HAProxy.
+func TestOwnPages(t *testing.T) {
+	st, addr := defaultState(), freePort(t)
+	st.Groups[0].HTTPPort, st.Groups[0].HTTPSPort = addr.Port, 1
 	long := strings.Repeat("\u00e9\"$\\\n", maxPage/6)
 	none := Pool{Servers: []Server{{Address: "127.0.0.1", Port: 1, Disabled: true}}}
 	st.Sites = []Site{
@@ -207,35 +270,7 @@ func TestOwnPages(t *testing.T) {
 	if st.Sites[2].ErrorPage != "" {
 		t.Error("a redirect kept an error page it can't show")
 	}
-	file := filepath.Join(t.TempDir(), "haproxy.cfg")
-	if err := os.WriteFile(file, []byte(render(st, "main", "", RenderEnv{})), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(bin, "-db", "-f", file)
-	out := &bytes.Buffer{}
-	cmd.Stdout, cmd.Stderr = out, out
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { cmd.Process.Kill(); cmd.Wait() }()
-	get := func(host, path string) (*http.Response, string) {
-		t.Helper()
-		req, _ := http.NewRequest("GET", "http://"+addr+path, nil)
-		req.Host = host
-		var res *http.Response
-		for i := 0; i < 50; i++ {
-			if res, err = http.DefaultClient.Do(req); err == nil {
-				break
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		if err != nil {
-			t.Fatalf("%v\n%s", err, out)
-		}
-		defer res.Body.Close()
-		b, _ := io.ReadAll(res.Body)
-		return res, string(b)
-	}
+	get := serve(t, render(st, "main", "", RenderEnv{}), addr, nil)
 	typed := strings.ReplaceAll(trickyPage, "\r\n", "\n")
 	for _, c := range []struct{ host, path, want, kind string }{
 		{"down.test", "/", typed, "text/html; charset=utf-8"},
@@ -254,6 +289,64 @@ func TestOwnPages(t *testing.T) {
 	}
 	if res, body := get("usual.test", "/"); res.StatusCode != 503 || !strings.Contains(body, "No server is available") {
 		t.Errorf("HAProxy's own error: %d %q", res.StatusCode, body)
+	}
+}
+
+// Headers from the form must arrive exactly as typed, at the servers and at
+// visitors, through a real HAProxy.
+func TestHeaders(t *testing.T) {
+	var got http.Header
+	back := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		w.Header().Set("Server", "secret/1.0")
+		w.Header().Set("X-Frame-Options", "ALLOWALL")
+		w.Header().Set("X-Kept", "yes")
+	}))
+	defer back.Close()
+	to := back.Listener.Addr().(*net.TCPAddr)
+	st, addr := defaultState(), freePort(t)
+	st.Groups[0].HTTPPort, st.Groups[0].HTTPSPort = addr.Port, 1
+	const tricky = `it's "100%" $HOME %[src] %ci \ # {x}  é`
+	live := Pool{Servers: []Server{srv("127.0.0.1", to.Port)}}
+	none := Pool{Servers: []Server{{Address: "127.0.0.1", Port: 1, Disabled: true}}}
+	st.Sites = []Site{
+		{ID: "a", Name: "A", Groups: []string{"main"}, Domains: []string{"a.test"}, Pool: live, ErrorPage: "<p>sorry",
+			Paths: []Path{{Path: "/deep", Pool: live}, {Path: "/gone", Pool: none}},
+			Headers: []Header{
+				{On: "request", Action: "set", Name: "X-Api-Key", Value: " " + tricky + " "},
+				{On: "request", Action: "set", Name: "Accept-Language", Value: "de"},
+				{On: "request", Action: "remove", Name: "X-Debug", Value: "ignored"},
+				{On: "response", Action: "set", Name: "X-Frame-Options", Value: "DENY"},
+				{On: "response", Action: "set", Name: "X-Note", Value: tricky},
+				{On: "response", Action: "remove", Name: "Server"},
+			}},
+		{ID: "b", Name: "B", Groups: []string{"main"}, Domains: []string{"b.test"}, Pool: live},
+		{ID: "c", Name: "C", Groups: []string{"main"}, Domains: []string{"c.test"}, Kind: "redirect", RedirectTo: "https://example.com", Headers: []Header{{On: "response", Action: "set", Name: "X-A", Value: "b"}}},
+	}
+	if err := st.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Sites[2].Headers) != 0 {
+		t.Error("a redirect kept headers it can't send")
+	}
+	get := serve(t, render(st, "main", "", RenderEnv{}), addr, map[string]string{"X-Debug": "1", "Accept-Language": "en", "X-Other": "stays"})
+	for _, path := range []string{"/", "/deep/x"} {
+		res, _ := get("a.test", path)
+		if got.Get("X-Api-Key") != tricky || got.Get("Accept-Language") != "de" || len(got.Values("Accept-Language")) != 1 || got.Get("X-Debug") != "" || got.Get("X-Other") != "stays" {
+			t.Errorf("%s: the server got %q", path, got)
+		}
+		h := res.Header
+		if h.Get("X-Frame-Options") != "DENY" || len(h.Values("X-Frame-Options")) != 1 || h.Get("X-Note") != tricky || h.Get("Server") != "" || h.Get("X-Kept") != "yes" {
+			t.Errorf("%s: the visitor got %q", path, h)
+		}
+	}
+	if res, body := get("a.test", "/gone"); res.StatusCode != 503 || body != "<p>sorry" || res.Header.Get("X-Frame-Options") != "DENY" {
+		t.Errorf("HAProxy's own answer: %d %q %q", res.StatusCode, body, res.Header)
+	}
+	// Other websites on the same listener are left alone.
+	res, _ := get("b.test", "/")
+	if got.Get("X-Api-Key") != "" || got.Get("X-Debug") != "1" || got.Get("Accept-Language") != "en" || res.Header.Get("X-Frame-Options") != "ALLOWALL" || res.Header.Get("Server") != "secret/1.0" {
+		t.Errorf("another website: the server got %q, the visitor %q", got, res.Header)
 	}
 }
 
