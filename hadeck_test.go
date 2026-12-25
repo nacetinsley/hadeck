@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -535,5 +536,82 @@ func TestNamesStayInTheirFolder(t *testing.T) {
 	}
 	if a, err := store.applied("main"); a != nil || err != nil {
 		t.Error("a location without a configuration is fine", err)
+	}
+}
+
+// Different certificates whose names shorten to the same file name must not
+// replace each other, while a renewal still replaces what it renews.
+func TestCertUploadsDontCollide(t *testing.T) {
+	long := "service-with-a-very-long-name.internal."
+	for _, pair := range [][2]string{
+		{"a-b.example.com", "a.b.example.com"},
+		{long + "one.example.com", long + "two.example.com"},
+	} {
+		dir := t.TempDir()
+		var ids, pems []string
+		for _, n := range pair {
+			p, _ := selfSigned([]string{n}, 10)
+			id, err := saveUploaded(dir, string(p), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids, pems = append(ids, id), append(pems, string(p))
+		}
+		if ids[0] == ids[1] {
+			t.Fatalf("%s and %s are both stored as %s", pair[0], pair[1], ids[0])
+		}
+		for i, id := range ids {
+			if b, _ := os.ReadFile(filepath.Join(dir, id+".pem")); string(b) != pems[i] {
+				t.Errorf("%s is no longer stored as uploaded", pair[i])
+			}
+		}
+		// Renewing either one replaces only that one.
+		for i, n := range pair {
+			p, _ := selfSigned([]string{n}, 20)
+			if id, err := saveUploaded(dir, string(p), ""); err != nil || id != ids[i] {
+				t.Errorf("renewing %s stored it as %q, want %q (%v)", n, id, ids[i], err)
+			}
+		}
+		if l := listCerts(dir); len(l) != 2 {
+			t.Errorf("%d certificates after renewing, want 2", len(l))
+		}
+	}
+}
+
+func TestCertRenewal(t *testing.T) {
+	dir := t.TempDir()
+	save := func(names ...string) string {
+		t.Helper()
+		p, _ := selfSigned(names, 10)
+		id, err := saveUploaded(dir, string(p), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	// A certificate stored by an earlier version keeps its file name when renewed,
+	// even with a name added.
+	old, _ := selfSigned([]string{"shop.example.com"}, 10)
+	if err := writeCert(dir, "shop-example-com", old); err != nil {
+		t.Fatal(err)
+	}
+	if id := save("shop.example.com"); id != "shop-example-com" {
+		t.Errorf("renewal stored as %q", id)
+	}
+	if id := save("Shop.example.com", "www.example.com"); id != "shop-example-com" {
+		t.Errorf("renewal with a name added stored as %q", id)
+	}
+	// One that would drop a name the stored certificate serves is kept apart.
+	if id := save("shop.example.com", "api.example.com"); id == "shop-example-com" {
+		t.Error("a certificate without www.example.com replaced the one that has it")
+	}
+	if l := listCerts(dir); len(l) != 2 {
+		t.Errorf("%d certificates, want 2", len(l))
+	}
+	// Certificates issued automatically are never replaced by an upload.
+	auto, _ := selfSigned([]string{"auto.example.com"}, 10)
+	writeCert(dir, autoPrefix+"site", auto)
+	if id := save("auto.example.com"); id != "auto-example-com" {
+		t.Errorf("stored as %q", id)
 	}
 }
