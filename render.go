@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -111,6 +112,9 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 		w("    option httplog")
 		w("    option dontlognull")
 	}
+	w("    # Many apps read X_Name and X-Name as the same header, so a visitor could")
+	w("    # get around the rules for the second one with the first")
+	w("    option http-restrict-req-hdr-names delete")
 	w("    option redispatch")
 	w("    retries 3")
 	w("    timeout connect %ds", s.ConnectTimeout)
@@ -184,10 +188,20 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 		for _, c := range chunk(s.TrustedProxies, 20) {
 			w("    acl trusted_proxy src %s", strings.Join(c, " "))
 		}
-		w("    http-request set-var(txn.trusted) bool(true) if trusted_proxy")
-		w("    http-request set-src req.hdr_ip(X-Forwarded-For,-1) if { var(txn.trusted) -m bool } { req.hdr(X-Forwarded-For) -m found }")
-		w("    http-request set-header X-Forwarded-Proto %%[ssl_fc,iif(https,http)] unless { var(txn.trusted) -m bool } { req.hdr(X-Forwarded-Proto) -m found }")
+		// A proxy sends many visitors over one connection, and HAProxy 2.4 keeps
+		// the address set for one request for those after it. So whom the
+		// connection comes from is noted when it opens, and every request starts
+		// from that.
+		w("    tcp-request session set-var(sess.trusted) bool(true) if trusted_proxy")
+		w("    tcp-request session set-var(sess.peer) src")
+		w("    http-request set-src var(sess.peer) if { var(sess.trusted) -m bool }")
+		w("    http-request set-src req.hdr_ip(X-Forwarded-For,-1) if { var(sess.trusted) -m bool } { req.hdr(X-Forwarded-For) -m found }")
+		w("    http-request set-header X-Forwarded-Proto %%[ssl_fc,iif(https,http)] unless { var(sess.trusted) -m bool } { req.hdr(X-Forwarded-Proto) -m found }")
+		w("    http-request del-header X-Real-IP unless { var(sess.trusted) -m bool }")
+		w("    http-request del-header Forwarded unless { var(sess.trusted) -m bool }")
 	} else {
+		w("    http-request del-header X-Real-IP")
+		w("    http-request del-header Forwarded")
 		w("    http-request set-header X-Forwarded-Proto %%[ssl_fc,iif(https,http)]")
 	}
 	w("    http-request del-header X-Forwarded-For")
@@ -201,7 +215,8 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 	route := func(f string, x ...any) { routes = append(routes, fmt.Sprintf(f, x...)) }
 	if len(sites) > 0 {
 		w("    # Which site is this request for? Exact names win, then the longest wildcard.")
-		w("    http-request set-var(txn.host) req.hdr(host),field(1,:),lower")
+		w("    # A final dot doesn't change which name it is.")
+		w("    http-request set-var(txn.host) req.hdr(host),field(1,:),lower,regsub([.]+$,)")
 		type wild struct{ suffix, id string }
 		var wilds []wild
 		for _, site := range sites {
@@ -430,6 +445,13 @@ func renderPool(w func(string, ...any), env RenderEnv, group, name string, site 
 	}
 	if p.Sticky {
 		w("    cookie HADECK insert indirect nocache httponly")
+	}
+	if slices.ContainsFunc(site.Headers, func(h Header) bool {
+		return h.On == "request" && h.Action == "set" && strings.Contains(h.Name, "_")
+	}) {
+		// The option in the defaults works last, and would drop this one too.
+		w("    http-request del-header [^A-Za-z0-9-] -m reg")
+		w("    option http-restrict-req-hdr-names preserve")
 	}
 	for _, h := range site.Headers {
 		// Answers are changed last of all, so that HAProxy's own, such as an

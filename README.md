@@ -213,6 +213,8 @@ Under "Headers" on a website's page, set or remove headers without writing HAPro
 
 Setting a header replaces one that is already there. The value is sent exactly as typed, so `%` and `$` mean nothing special. The rules apply to every path of the website, and answers include HAProxy's own, such as the page for when your servers can't be reached. They don't apply to redirects, to the maintenance page, or to visitors turned away before they reach your servers, such as those who are over the request limit.
 
+Headers from visitors with anything but letters, digits and `-` in their name, such as `X_Api_Key`, don't reach your servers, because many apps can't tell them from `X-Api-Key`. If an app needs them, add `option http-restrict-req-hdr-names preserve` under "Extra HAProxy directives". `X-Real-IP` and `Forwarded` are only passed on from trusted proxies.
+
 `Host` has its own field, "Host name to send". `X-Forwarded-For` and the headers that say how a message is sent, such as `Content-Length` and `Connection`, can't be changed. For anything else, such as a value that depends on the request, use "Extra HAProxy directives".
 
 ## Your own maintenance and error pages
@@ -276,7 +278,7 @@ The controller sends the emails, so it can't report that it's down itself or has
 - Switching to another location works through DNS at Cloudflare. With another DNS provider, you switch by hand.
 - Servers named only in `/etc/hosts` can be dropped after about 20 days without a reload. Use their IP address, or put the name in DNS.
 - On SELinux systems such as Fedora and RHEL, HAProxy may be refused access to `/var/lib/hadeck-agent`. That hasn't been tested.
-- Forgot the password? Run `hadeck reset-password` on the controller.
+- Forgot the password? Run `hadeck reset-password` on the controller. Choosing the new one signs everyone else out.
 
 ## Testing
 

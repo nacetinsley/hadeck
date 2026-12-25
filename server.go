@@ -708,6 +708,7 @@ func (s *WebServer) setup(w http.ResponseWriter, r *http.Request) (any, error) {
 	if err := s.hub.store.setPassword(in.Password); err != nil {
 		return nil, bad("%s", strings.ToUpper(err.Error()[:1])+err.Error()[1:])
 	}
-	s.startSession(w)
+	// Someone signed in before "hadeck reset-password" must not stay signed in.
+	s.signOutOthers(w)
 	return nil, nil
 }
