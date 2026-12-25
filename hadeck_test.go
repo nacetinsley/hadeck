@@ -43,6 +43,7 @@ func fullState() State {
 	st.Groups[0].TrustedProxies = []string{"10.0.0.0/8", "fd00::1"}
 	st.Groups[0].UnknownHost = "site:blog"
 	st.Groups[0].ClientCAs = newAuthority(nil, "Clients").pem
+	st.Groups[0].HTTP3 = true
 	st.Groups[0].ExtraSections = "listen mysql\n    mode tcp\n    bind 127.0.0.1:33060\n    server a 127.0.0.1:3306"
 	st.Sites = []Site{
 		{ID: "blog", Name: "Bob's \"blog\" # {x}", Domains: []string{"Blog.Example.com.", "www.example.com"}, TLS: "acme", RedirectHTTPS: true, HSTS: true,
@@ -538,6 +539,110 @@ func (s sameSession) Get(string) (*tls.ClientSessionState, bool) {
 	return s.ClientSessionCache.Get("x")
 }
 func (s sameSession) Put(_ string, cs *tls.ClientSessionState) { s.ClientSessionCache.Put("x", cs) }
+
+// HTTP/3 is only configured where HAProxy can serve it, and changes nothing
+// while it is turned off.
+func TestHTTP3(t *testing.T) {
+	st := fullState()
+	st.Groups[0].HTTP3 = false
+	if err := st.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	env := stdEnv
+	off := render(st, "main", "", env)
+	st.Groups[0].HTTP3 = true
+	for quic, want := range map[string]bool{"": false, "no": false, "yes": true, "limited": true} {
+		env.QUIC = quic
+		cfg := render(st, "main", "", env)
+		certs := "ssl crt '/var/lib/hadeck-agent/certs/_default.pem' crt '/var/lib/hadeck-agent/certs' alpn h3 ca-file '/var/lib/hadeck-agent/client-ca/"
+		if got := strings.Contains(cfg, "\n    bind quic4@*:443 "+certs) && strings.Contains(cfg, `set-header Alt-Svc 'h3=":443"; ma=86400' if { ssl_fc }`); got != want {
+			t.Errorf("HAProxy with QUIC %q: HTTP/3 is %v\n%s", quic, got, cfg)
+		}
+		if strings.Contains(cfg, "\n    limited-quic\n") != (quic == "limited") || strings.Contains(cfg, "quic6@") {
+			t.Errorf("HAProxy with QUIC %q:\n%s", quic, cfg)
+		}
+		if !want && cfg != off {
+			t.Errorf("HAProxy with QUIC %q gets another config than with HTTP/3 turned off", quic)
+		}
+	}
+	env.QUIC = "yes"
+	st.Groups[0].IPv6, st.Groups[0].HTTPSPort = true, 8443
+	cfg := render(st, "main", "", env)
+	if !strings.Contains(cfg, "\n    bind quic4@*:8443 ssl ") || !strings.Contains(cfg, "\n    bind quic6@[::]:8443 v6only ssl ") || !strings.Contains(cfg, `'h3=":8443"; ma=86400'`) {
+		t.Errorf("IPv6 and another port:\n%s", cfg)
+	}
+	for i := range st.Sites {
+		st.Sites[i].TLS, st.Sites[i].ClientCert = "off", false
+	}
+	if cfg := render(st, "main", "", env); strings.Contains(cfg, "quic") || strings.Contains(cfg, "Alt-Svc") {
+		t.Errorf("HTTP/3 without any HTTPS website:\n%s", cfg)
+	}
+	// The draft must count as changed when only this is turned on.
+	a, b := fullState(), fullState()
+	b.Groups[0].HTTP3 = false
+	a.normalize()
+	b.normalize()
+	if render(a, "main", "", stdEnv) == render(b, "main", "", stdEnv) {
+		t.Error("turning HTTP/3 on doesn't show as a change to apply")
+	}
+}
+
+// Whether HAProxy can serve HTTP/3 depends on how it was built, so it is asked.
+func TestHTTP3Detection(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a shell")
+	}
+	dir := t.TempDir()
+	for build, want := range map[string]string{"yes": "yes", "limited": "limited", "none": "no", "odd": "no"} {
+		bin := filepath.Join(dir, "haproxy-"+build)
+		script := `#!/bin/sh
+case "$1" in
+-vv) echo "HAProxy version 2.6.12-1+deb12u2 2025/01/01 - https://haproxy.org/"; echo "Feature list : +EPOLL FEATURES +SSL";;
+-c) if [ BUILD = yes ] || { [ BUILD = limited ] && grep -q limited-quic "$3"; }; then echo "Configuration file is valid"; exit 0; fi
+    echo "[NOTICE]   (1) : haproxy version is 2.6.12"
+    echo "[ALERT]    (1) : config : parsing [$3:8] : 'bind' : unknown protocol family 'quic4'"
+    echo "[ALERT]    (1) : config : Fatal errors found in configuration."
+    exit 1;;
+esac
+`
+		features := "-QUIC"
+		if build != "none" {
+			features = "+QUIC +QUIC_OPENSSL_COMPAT"
+		}
+		script = strings.ReplaceAll(strings.ReplaceAll(script, "BUILD", build), "FEATURES", features)
+		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		c := &Control{Bin: bin}
+		is, why := c.quic(dir, "/x.pem")
+		if is != want || (is == "no") != (why != "") {
+			t.Errorf("%s: %q %q", build, is, why)
+		}
+		switch build {
+		case "none":
+			if !strings.Contains(why, "HAProxy 2.6.12 on this machine was built without QUIC") {
+				t.Error(why)
+			}
+		case "odd":
+			if why != "HAProxy 2.6.12 on this machine doesn't accept an HTTP/3 listener: 'bind' : unknown protocol family 'quic4'" {
+				t.Error(why)
+			}
+		}
+		// A program that is replaced, as when HAProxy is upgraded, is asked again.
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if is, _ := c.quic(dir, "/x.pem"); is != "yes" {
+			t.Errorf("%s: after HAProxy was replaced by one that can: %q", build, is)
+		}
+	}
+	if is, why := (&Control{}).quic(dir, "/x.pem"); is != "no" || !strings.Contains(why, "can't find the haproxy program") {
+		t.Error("without HAProxy:", is, why)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "*.cfg")); len(left) != 0 {
+		t.Error("the trial configuration was left behind")
+	}
+}
 
 func TestPasswordHash(t *testing.T) {
 	st := fullState()

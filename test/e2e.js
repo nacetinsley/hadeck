@@ -119,7 +119,7 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   await svc("Resting", 5004, { status: "off" });
   ok(/already used by Echo/.test((await svc("Dup", 5000)).error) && /used by the websites/.test((await svc("Web", 443)).error), "a port can't be used twice");
   // On an IPv6 socket HAProxy sees IPv4 visitors as IPv6 ones.
-  await api("PUT", "/api/groups/" + office, { ...(await state()).state.groups.find(g => g.id === office), ipv6: true });
+  await api("PUT", "/api/groups/" + office, { ...(await state()).state.groups.find(g => g.id === office), ipv6: true, http3: true });
   ok((await api("POST", "/api/sites", site("Dup", ["both.test"], [office])))._ === 400, "duplicate domain at one location refused");
   // A certificate authority for visitors, one visitor of it, and a stranger with a certificate of their own making.
   const ssl = (...a) => d("exec", NET + "-ctl", "openssl", ...a), ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"], pemOf = f => d("exec", NET + "-ctl", "cat", "/tmp/" + f) + "\n";
@@ -133,7 +133,7 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   r = await api("PUT", "/api/groups/main", { ...(await state()).state.groups.find(g => g.id === "main"), clientCAs: pemOf("ca.key") + pemOf("ca.pem") });
   ok(/private key/.test(r.error), "a private key among the certificate authorities is refused", r);
   ok(/not an authority/.test((await api("PUT", "/api/groups/main", { ...(await state()).state.groups.find(g => g.id === "main"), clientCAs: pemOf("ann.pem") })).error), "a visitor's certificate isn't taken for an authority");
-  await api("PUT", "/api/groups/main", { ...(await state()).state.groups.find(g => g.id === "main"), requests: true, clientCAs: pemOf("ca.pem") });
+  await api("PUT", "/api/groups/main", { ...(await state()).state.groups.find(g => g.id === "main"), requests: true, http3: true, clientCAs: pemOf("ca.pem") });
   ok((await api("POST", "/api/sites", vault))._ === 200, "then it can");
   const own = (await api("POST", "/api/certs/selfsigned", { domains: ["blog.test", "*.blog.test"] })).id;
   ca = [d("exec", NET + "-ctl", "cat", `/var/lib/hadeck/certs/${own}.pem`)];
@@ -179,6 +179,23 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
     r = await get(q, "blog.test", "/x", eve);
     ok(r.code === 200 && r.j?.name === "one", n + " serves its other websites whatever certificate a visitor sends", r);
   }
+  // HTTP/3 depends on how each system built its HAProxy, so the machines may differ.
+  const h3 = (n, domain) => spawnSync("docker", ["run", "--rm", "--network", NET, "-v", root + "/test:/t:ro", "python:3-slim", "sh", "-c", `pip install -q --root-user-action ignore aioquic && python /t/h3.py ${NET}-${n} 443 ${domain}`], { env, encoding: "utf8" }).stdout.trim();
+  s = await state();
+  const can = Object.fromEntries(s.machines.map(m => [m.name, m.http3 === "yes" || m.http3 === "limited"]));
+  console.log("     HTTP/3: " + s.machines.map(m => `${m.name} (HAProxy ${m.live.version}) ${m.http3} ${m.http3Why}`).join("; "));
+  ok(can.a1 || can.a2, "at least one machine's HAProxy can serve HTTP/3", s.machines.map(m => [m.name, m.http3, m.http3Why]));
+  ok(s.machines.every(m => can[m.name] === !m.http3Why), "a machine that can't says why", s.machines.map(m => [m.name, m.http3, m.http3Why]));
+  for (const [n, q] of [["a1", B + 441], ["a2", B + 442]]) {
+    r = await get(q, "blog.test", "/x", { tls: 1 });
+    const udp = d("exec", NET + "-" + n, "sh", "-c", "grep -ci ':01BB ' /proc/net/udp || true") !== "0";
+    ok(r.code === 200 && (r.h["alt-svc"] === 'h3=":443"; ma=86400') === can[n] && udp === can[n], n + (can[n] ? " offers HTTP/3 and listens for it" : " serves its websites without HTTP/3"), [r.code, r.h["alt-svc"], udp]);
+    if (!can[n]) continue;
+    r = h3(n, "blog.test");
+    ok(/^200 .*"name":"one".*"proto":"https"/.test(r), n + " answers a request over HTTP/3", r);
+    ok(/^403 This website needs a client certificate/.test(h3(n, "vault.blog.test")), n + " asks for client certificates over HTTP/3 too");
+  }
+  ok(!(await get(B + 81, "names.test")).h["alt-svc"] && !d("exec", NET + "-b1", "cat", "/etc/haproxy/haproxy.cfg").includes("quic"), "HTTP/3 isn't offered without HTTPS");
   r = await get(B + 83, "down.test");
   ok(r.code === 503 && r.b === shown("Down") && r.h["content-type"] === "text/html; charset=utf-8" && r.h["retry-after"] === "300", "maintenance shows the website's own page", r);
   for (const [n, p] of [["a1", B + 81], ["a2", B + 82]]) {

@@ -42,6 +42,7 @@ type Group struct {
 	SharedAddress  string   `json:"sharedAddress"` // empty: each machine only has its own
 	ExtraSections  string   `json:"extraSections"`
 	Requests       bool     `json:"requests"`  // machines remember recent requests
+	HTTP3          bool     `json:"http3"`     // also serve HTTPS websites over HTTP/3, where HAProxy can
 	ClientCAs      string   `json:"clientCAs"` // PEM: whoever signs the client certificates accepted here
 }
 

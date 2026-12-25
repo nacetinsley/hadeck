@@ -70,6 +70,8 @@ type Report struct {
 
 	Share *ShareStatus `json:"share"` // nil: this agent is too old for it
 
+	HTTP3Why string `json:"http3Why"` // why HAProxy here can't serve HTTP/3, when Env.QUIC is "no"
+
 	CanUpdate  bool   `json:"canUpdate"`
 	UpdateNote string `json:"updateNote"` // why the last update was undone
 }
@@ -378,6 +380,7 @@ func (a *Agent) report() Report {
 	host, _ := os.Hostname()
 	r := Report{Hostname: host, Version: version, OS: runtime.GOOS, Arch: runtime.GOARCH, Mode: a.ctl.Mode,
 		CanCheck: a.ctl.canCheck(), Config: a.ctl.Config, Env: a.ctl.env(a.path("certs"), a.acmeAddr), Live: a.ctl.status()}
+	r.Env.QUIC, r.HTTP3Why = a.ctl.quic(a.dir, r.Env.DefaultCert)
 	r.CanUpdate = !a.shared && updateBlocker() == ""
 	if b, err := os.ReadFile(failPath(a.dir)); err == nil && !a.shared {
 		r.UpdateNote = string(b)

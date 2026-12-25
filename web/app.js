@@ -557,6 +557,13 @@ pages.location = (main, id) => {
   const src = S.state.groups.find(g => g.id === id);
   if (!src) { location.hash = "#/locations"; return; }
   const g = structuredClone(src), slot = h("div"), n = (k, t, hint) => input(g, k, t, { type: "number", min: "1", hint });
+  // Whether HAProxy can serve HTTP/3 depends on how it was built on each machine.
+  const h3 = h("div.form"), cant = S.machines.filter(m => m.group === id && m.http3 !== "yes" && m.http3 !== "limited");
+  const drawH3 = () => h3.replaceChildren(...[
+    check(g, "http3", "Also serve HTTPS websites over HTTP/3", { onchange: drawH3, hint: "Quicker for visitors on slow or unreliable connections. It uses UDP on the HTTPS port, so open that port for UDP too, in firewalls and port forwarding." }),
+    g.http3 && cant.length > 0 && h("div.note", 0, h("p", 0, cant.length === S.machines.filter(m => m.group === id).length ? "No machine here can serve HTTP/3 yet. Websites keep working as before." : "Not every machine here can serve HTTP/3. Those carry on without it, and websites work on all of them."),
+      h("ul", 0, cant.map(m => h("li", 0, h("strong", 0, m.name), ": ", m.http3Why || (m.seen ? "hadeck on this machine is too old to say whether its HAProxy supports HTTP/3. Update it on the Updates page." : "it hasn't connected yet, so it isn't known whether its HAProxy supports HTTP/3.")))))].filter(Boolean));
+  drawH3();
   main.replaceChildren(h("h1", 0, src.name), h("form.form", { onsubmit: e => { e.preventDefault(); act(e.submitter, slot, async () => { await api("PUT", "groups/" + id, g); await refresh(); toast("Saved. It goes live when you apply."); location.hash = "#/locations"; }); } },
     h("section.panel.pad", 0, input(g, "name", "Name", { required: true }),
       select(g, "unknownHost", "When someone asks for a domain that isn't set up", [["404", "Show “not found”"], ["drop", "Don't answer"], ...S.state.sites.filter(s => s.groups.includes(id)).map(s => ["site:" + s.id, "Show " + s.name])]),
@@ -565,7 +572,7 @@ pages.location = (main, id) => {
       input(g, "sharedAddress", "Address", { placeholder: "192.168.1.50", spellcheck: "false", hint: "Optional. One machine here has this extra address, and another takes over within seconds if that machine or its HAProxy stops. Then point your DNS or port forwarding at it." }),
       h("p.small.muted", 0, "Choose a free address in the machines' own network, outside the range your router hands out. Every machine here needs keepalived installed. It only helps with two or more machines, ideally on different hardware.")),
     h("section.panel.pad", 0, h("div.two", 0, n("httpPort", "HTTP port"), n("httpsPort", "HTTPS port"), n("connectTimeout", "Connect timeout", "Seconds"), n("serverTimeout", "Response timeout", "Seconds"), n("tunnelTimeout", "WebSocket timeout", "Seconds"), n("maxConn", "Maximum connections")),
-      check(g, "ipv6", "Also listen on IPv6", { hint: "The machines need IPv6 turned on." })),
+      check(g, "ipv6", "Also listen on IPv6", { hint: "The machines need IPv6 turned on." }), h3),
     h("section.panel.pad", 0, h("h2", 0, "Client certificates"),
       area(g, "clientCAs", "Certificate authorities", { code: true, rows: "5", placeholder: "-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----", hint: "The certificates, in PEM form, of the authorities that sign your visitors' client certificates. Never their private keys. Websites here that ask for a client certificate accept any certificate signed by one of these, until it expires." }),
       h("p.small.muted", 0, "While a website here asks for one, browsers that hold such a certificate offer it at every HTTPS website of this location. Only the websites that ask for it look at it.")),

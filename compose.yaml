@@ -10,6 +10,7 @@ services:
     ports:
       - "80:80"
       - "443:443"
+      - "443:443/udp" # HTTP/3, if you turn it on
       - "8443:8443" # web interface; keep it off the internet
       - "8444:8444" # other machines' agents connect here
     volumes:

@@ -99,6 +99,7 @@ What has been tested: see "Testing" below. The macOS, Windows, RISC-V and 32-bit
 | 8443 | Web interface | You only. Never the internet. |
 | 8444 | Agents connecting to the controller | Your HAProxy machines |
 | 80, 443 | Websites | Visitors |
+| 443, UDP | Websites over [HTTP/3](#http3), if you turn it on | Visitors |
 | Any you choose | Services | Whoever uses them |
 
 ## Databases and other TCP services
@@ -158,6 +159,17 @@ A website can be closed to everyone except browsers and devices that hold a cert
 - A certificate is accepted until it expires. To shut one out sooner, replace the authority: there are no revocation lists.
 - Certificates for automatic HTTPS are still issued and renewed for these websites.
 - Every machine at the location needs hadeck 0.7.0 or newer. hadeck won't go back to an older version while a website asks for client certificates, because that version would open it to everyone.
+
+## HTTP/3
+
+HTTP/3 is quicker for visitors on slow or unreliable connections, such as phones. Turn on "Also serve HTTPS websites over HTTP/3" in a location's settings, then apply. It covers every HTTPS website at the location.
+
+- **Open the HTTPS port for UDP too**, usually 443, in firewalls and port forwarding, under the same number that visitors use. In Docker, add `"443:443/udp"` to the container's `ports`. If UDP doesn't get through, nothing breaks: browsers stay on HTTP/2.
+- **It depends on how HAProxy was built on each machine.** HAProxy needs QUIC for it, and not every system's package has that. hadeck asks each machine's HAProxy, and the location's settings name the machines that can't and why. Those carry on with HTTP/2, the others serve HTTP/3, and websites work on all of them. Run `haproxy -vv` on a machine to see for yourself: the feature list has `+QUIC` or `-QUIC`.
+- Where HAProxy has QUIC only through its compatibility layer for OpenSSL, hadeck turns that on (`limited-quic`). HTTP/3 works the same there, without 0-RTT.
+- Browsers make their first visit over HTTP/2 and switch after HAProxy tells them HTTP/3 is there. They remember that for a day, and fall back by themselves if it stops working, for example after you turn it off.
+- Everything under "Who can visit", the headers and your own pages work the same over HTTP/3.
+- After HAProxy is upgraded or replaced on a machine, hadeck asks it again and updates that machine by itself.
 
 ## Headers
 

@@ -906,6 +906,8 @@ type MachineStatus struct {
 	Disk     string       `json:"disk"`
 	Share    *ShareStatus `json:"share"`
 	Live     LiveStatus   `json:"live"`
+	HTTP3    string       `json:"http3"` // yes, limited, no; empty: its hadeck is too old to say
+	HTTP3Why string       `json:"http3Why"`
 }
 
 func (h *Hub) machineStatus() []MachineStatus {
@@ -920,6 +922,7 @@ func (h *Hub) machineStatus() []MachineStatus {
 			seen := l.seen
 			s.Seen, s.Version, s.Platform, s.Mode, s.Config = &seen, r.Version, r.OS+"/"+r.Arch, r.Mode, r.Config
 			s.CanCheck, s.Disk, s.Live, s.Share = r.CanCheck, r.Disk, r.Live, r.Share
+			s.HTTP3, s.HTTP3Why = r.Env.QUIC, r.HTTP3Why
 			s.Live.Backends, s.Live.Traffic = nil, nil
 			if _, ok := applied[m.Group]; !ok {
 				applied[m.Group], _ = h.store.applied(m.Group)

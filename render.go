@@ -25,13 +25,14 @@ type RenderEnv struct {
 	CAFile      string `json:"caFile"`      // trusted authorities, where HAProxy can't find the system's
 	ShortDNS    bool   `json:"shortDns"`    // the DNS server knows names without dots
 	AcmeAddr    string `json:"acmeAddr"`    // where HAProxy reaches the agent's challenge responder
+	QUIC        string `json:"quic"`        // whether HAProxy can serve HTTP/3: yes, limited, no; empty: the agent is too old to say
 	ClientCADir string `json:"clientCaDir"` // where client certificate authorities are kept; empty: the agent is too old
 }
 
 // stdEnv stands in for a machine when only the content matters.
 var stdEnv = RenderEnv{CertDir: "/var/lib/hadeck-agent/certs", DefaultCert: "/var/lib/hadeck-agent/certs/_default.pem",
 	Socket: "/var/lib/hadeck-agent/haproxy.sock", User: "haproxy", Group: "haproxy", AcmeAddr: "127.0.0.1:8405",
-	ClientCADir: "/var/lib/hadeck-agent/client-ca"}
+	ClientCADir: "/var/lib/hadeck-agent/client-ca", QUIC: "yes"}
 
 // quote wraps a value for HAProxy's config parser.
 func quote(s string) string {
@@ -75,6 +76,12 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 	}
 	if s.Requests {
 		w("    log %s len 2048 format raw local0 info", env.AcmeAddr)
+	}
+	// HTTP/3 only where this machine's HAProxy can serve it. The others at the
+	// location carry on with HTTP/2.
+	h3 := s.HTTP3 && tls && (env.QUIC == "yes" || env.QUIC == "limited")
+	if h3 && env.QUIC == "limited" {
+		w("    limited-quic")
 	}
 	w("    maxconn %d", s.MaxConn)
 	if env.Daemon {
@@ -156,7 +163,19 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 			// The default comes first so visitors with no matching certificate get it.
 			certs := "crt " + quote(env.DefaultCert) + " crt " + quote(env.CertDir)
 			w("    bind %s:%d%s ssl %s alpn h2,http/1.1%s", a, s.HTTPSPort, suffix, certs, askCert)
+			if h3 {
+				// The same port over UDP. An IPv6 UDP socket can't answer IPv4
+				// visitors from the address they wrote to, so each gets its own.
+				w("    bind quic4@*:%d ssl %s alpn h3%s", s.HTTPSPort, certs, askCert)
+				if s.IPv6 {
+					w("    bind quic6@[::]:%d v6only ssl %s alpn h3%s", s.HTTPSPort, certs, askCert)
+				}
+			}
 		}
+	}
+	if h3 {
+		w("    # Tells browsers that came over HTTPS they can switch to HTTP/3")
+		w("    http-after-response set-header Alt-Svc 'h3=\":%d\"; ma=86400' if { ssl_fc }", s.HTTPSPort)
 	}
 	w("")
 	if len(s.TrustedProxies) > 0 {
