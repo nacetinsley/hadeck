@@ -382,10 +382,11 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   const fo = (await api("POST", "/api/sites", site("Fail", ["fail.dns.test"], ["main", office], failing))).id;
   r = await apply(["main", office]);
   ok(r.error === "", "apply a website with failover", r);
-  ok(!JSON.stringify(await state()).includes("good-token") && !d("exec", NET + "-a1", "sh", "-c", "ls /var/lib/hadeck-agent").includes("failover.json") && d("exec", NET + "-b1", "cat", "/var/lib/hadeck-agent/failover.json").includes("good-token"), "only the backup location's machines get the token");
   const view = async () => (await state()).failover[fo];
   ok(!!await until("watching", async () => { const v = await view(); return v?.at === "main" && v.mainOk && v.watching === 1 && !v.error; }), "the backup location watches the main one", await view());
-  ok(!JSON.stringify(await state()).includes("good-token"), "the token isn't sent back to the browser");
+  ok(!JSON.stringify(await state()).includes("good-token") && !d("exec", NET + "-a1", "ls", "/var/lib/hadeck-agent").includes("failover.json") && d("exec", NET + "-b1", "cat", "/var/lib/hadeck-agent/failover.json").includes("good-token"), "only the backup location's machines get the token, and the browser doesn't");
+  const mailed = (what, re) => until(what, async () => JSON.parse(d("exec", NET + "-ctl", "curl", "-s", "http://helper:8026/")).find(m => re.test(m)), 60);
+  ok((await api("PUT", "/api/alerts", { on: true, server: "helper", port: 8025, security: "none", user: "", from: "hadeck@example.com", to: ["me@example.com"], minutes: 3 }))._ === 200, "email alerts are on");
   d("stop", "-t", "1", NET + "-a1"); t = Date.now();
   ok(!!await until("DNS to switch", async () => points() === pub[office]), "DNS switches to the backup location when the main one stops answering", points());
   ok(!!await mailed("email about the switch", /fail\.dns\.test switched to Office/) && (await view()).at === "backup", "and an email says so", await view());

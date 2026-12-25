@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -359,10 +360,12 @@ func (w *Watcher) pass(now time.Time) {
 	wg.Wait()
 }
 
+var probeRoots *x509.CertPool // nil: the system's; tests add their own
+
 // answers reports whether a website is served at an address. Any answer but a
 // server error counts, since a password prompt or a missing page is the
-// website working. The certificate isn't checked: an expired one is no reason
-// to move visitors.
+// website working. A certificate that browsers would refuse counts as no
+// answer, at the main location and at this one.
 func answers(p Watch, addr string, port int) bool {
 	scheme := "http"
 	if p.TLS {
@@ -373,7 +376,7 @@ func answers(p Watch, addr string, port int) bool {
 		return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort(addr, strconv.Itoa(port)))
 	}
 	cl := &http.Client{Timeout: 8 * time.Second,
-		Transport:     &http.Transport{DialContext: dial, DisableKeepAlives: true, TLSClientConfig: &tls.Config{ServerName: host, InsecureSkipVerify: true}},
+		Transport:     &http.Transport{DialContext: dial, DisableKeepAlives: true, TLSClientConfig: &tls.Config{ServerName: host, RootCAs: probeRoots}},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	req, err := http.NewRequest("GET", scheme+"://"+host+p.Path, nil)
 	if err != nil {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -378,10 +379,31 @@ func TestWatcher(t *testing.T) {
 func filepathDir(file string) string { return file[:strings.LastIndex(file, "/")] }
 
 func TestAnswers(t *testing.T) {
-	p := newPlace(t, true)
-	w := Watch{Domains: []string{"*.example.com"}, TLS: true, Path: "/"}
-	if !answers(w, "127.0.0.1", p.port) || !slices.Contains(p.seen, "failover-check.example.com/") {
-		t.Errorf("no answer over HTTPS, or the wrong name: %v", p.seen)
+	plain := newPlace(t, false)
+	if !answers(Watch{Domains: []string{"*.example.com"}, Path: "/"}, "127.0.0.1", plain.port) || !slices.Contains(plain.seen, "failover-check.example.com/") {
+		t.Errorf("no answer, or the wrong name: %v", plain.seen)
+	}
+	p := &place{status: 200}
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		w.WriteHeader(p.status)
+	}))
+	defer s.Close()
+	_, port, _ := net.SplitHostPort(s.Listener.Addr().String())
+	p.port, _ = strconv.Atoi(port)
+	w := Watch{Domains: []string{"example.com"}, TLS: true, Path: "/"}
+	if answers(w, "127.0.0.1", p.port) {
+		t.Error("a certificate nobody trusts counts as an answer")
+	}
+	probeRoots = x509.NewCertPool()
+	probeRoots.AddCert(s.Certificate())
+	defer func() { probeRoots = nil }()
+	if !answers(w, "127.0.0.1", p.port) {
+		t.Error("no answer over HTTPS")
+	}
+	if answers(Watch{Domains: []string{"other.test"}, TLS: true, Path: "/"}, "127.0.0.1", p.port) {
+		t.Error("a certificate for another name counts as an answer")
 	}
 	p.answer(302)
 	if !answers(w, "127.0.0.1", p.port) {

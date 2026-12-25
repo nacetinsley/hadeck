@@ -145,8 +145,8 @@ hadeck doesn't copy websites or their data. The servers at the backup location m
 4. **At Cloudflare, give each domain one A record** that points at the main location's public address. Set its TTL to 1 minute, or visitors keep going to the old address for as long as the TTL says.
 5. **Choose the main and the backup location** under "If a location fails" on the website's page, then apply.
 
-- **It switches** when the main location gives no answer or a server error (5xx) for about a minute. A password prompt, a redirect or "not found" count as working. The website's health check page is the one that's opened, if it has one.
-- **It doesn't switch** if the backup machines can't reach Cloudflare, since the trouble may be their own connection, or if the website doesn't work at the backup location either.
+- **It switches** when the main location gives no answer or a server error (5xx) for about a minute. A password prompt, a redirect or "not found" count as working. A certificate that browsers would refuse counts as no answer, so a website with a self-signed certificate can't use failover. The website's health check page is the one that's opened, if it has one.
+- **It doesn't switch** if the backup machines can't reach Cloudflare, since the trouble may be their own connection, or if the website doesn't work at the backup location either, which includes a certificate there that browsers would refuse.
 - **It switches back** once the main location has worked for 5 minutes. For websites that store data, choose "Stay at the backup location until I switch back", and use the button on the website's page when the data is back where it belongs.
 - **An email** says when a website switched and when it's back, if email alerts are on. The controller sends it, so none arrives while the controller is down or cut off, for example at the location that failed. The switch still happens.
 - **If only the connection between the two locations breaks**, the backup location takes over although visitors could still reach the main one. Both then serve the website for a while. For websites that store data, plan for that.
