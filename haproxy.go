@@ -28,6 +28,9 @@ type Control struct {
 	ReloadCmd string
 	CheckCmd  string
 
+	quicMu                      sync.Mutex // guards what quic remembers
+	quicFor, quicIs, quicWhyNot string
+
 	mu   sync.Mutex // guards the supervised process
 	proc *exec.Cmd
 	stop bool
@@ -98,6 +101,80 @@ func (c *Control) check(file string) (string, error) {
 		return "HAProxy is not installed here, so this configuration was not tested.", nil
 	}
 	return run(30*time.Second, c.Bin, "-c", "-f", file)
+}
+
+// quic asks HAProxy whether it can serve HTTP/3, which runs on QUIC. Not every
+// build can: "yes", "limited" (only with the limited-quic setting, for builds
+// whose TLS library has no QUIC of its own), or "no" and why. A listener is
+// tried instead of reading the version, since it's the build that decides.
+// The answer is kept until the program changes. dir is for the trial config,
+// where HAProxy can read it, and cert any certificate it can load.
+func (c *Control) quic(dir, cert string) (is, whyNot string) {
+	c.quicMu.Lock()
+	defer c.quicMu.Unlock()
+	key := c.Bin + " " + c.CheckCmd
+	if st, err := os.Stat(c.Bin); err == nil {
+		key += fmt.Sprint(" ", st.Size(), st.ModTime().UnixNano())
+	}
+	if c.quicFor == key && c.quicIs != "" {
+		return c.quicIs, c.quicWhyNot
+	}
+	c.quicFor = key
+	c.quicIs, c.quicWhyNot = c.tryQUIC(dir, cert)
+	return c.quicIs, c.quicWhyNot
+}
+
+func (c *Control) tryQUIC(dir, cert string) (string, string) {
+	if !c.canCheck() {
+		return "no", "hadeck can't find the haproxy program on this machine, so it can't ask whether it supports HTTP/3"
+	}
+	file := filepath.Join(dir, "http3-trial.cfg")
+	defer os.Remove(file)
+	var said string
+	for _, try := range []struct{ is, global string }{{"yes", ""}, {"limited", "    limited-quic\n"}} {
+		cfg := "global\n" + try.global + "defaults\n    mode http\n    timeout connect 5s\n    timeout client 5s\n    timeout server 5s\n" +
+			"frontend trial\n    bind quic4@127.0.0.1:1 ssl crt " + quote(cert) + " alpn h3\n"
+		if err := writeFile(file, []byte(cfg), 0o600); err != nil {
+			return "no", "hadeck couldn't write a trial configuration: " + err.Error()
+		}
+		out, err := c.check(file)
+		if err == nil {
+			return try.is, ""
+		}
+		if said == "" {
+			said = firstAlert(out)
+		}
+	}
+	name := "HAProxy"
+	features := ""
+	if c.Bin != "" {
+		features, _ = run(10*time.Second, c.Bin, "-vv")
+		if f := strings.Fields(features); len(f) > 2 && f[1] == "version" {
+			name += " " + strings.SplitN(f[2], "-", 2)[0]
+		}
+	}
+	if features != "" && !strings.Contains(features, "+QUIC") {
+		return "no", name + " on this machine was built without QUIC, which HTTP/3 needs. Install a build that lists +QUIC when you run haproxy -vv"
+	}
+	return "no", name + " on this machine doesn't accept an HTTP/3 listener: " + said
+}
+
+// firstAlert picks what HAProxy said was wrong out of everything it printed.
+func firstAlert(out string) string {
+	for _, l := range strings.Split(out, "\n") {
+		if _, msg, ok := strings.Cut(l, "[ALERT]"); ok && !strings.Contains(msg, "Fatal errors found") && !strings.Contains(msg, "Error(s) found") {
+			if i := strings.LastIndex(msg, "] : "); i >= 0 {
+				msg = msg[i+4:]
+			} else if _, m, ok := strings.Cut(msg, " : config : "); ok {
+				msg = m
+			}
+			return strings.TrimSpace(msg)
+		}
+	}
+	if len(out) > 300 {
+		out = out[:300]
+	}
+	return strings.TrimSpace(out)
 }
 
 func (c *Control) reload() (string, error) {

@@ -44,6 +44,7 @@ type Group struct {
 	PublicAddress6 string   `json:"publicAddress6"`
 	ExtraSections  string   `json:"extraSections"`
 	Requests       bool     `json:"requests"`  // machines remember recent requests
+	HTTP3          bool     `json:"http3"`     // also serve HTTPS websites over HTTP/3, where HAProxy can
 	ClientCAs      string   `json:"clientCAs"` // PEM: whoever signs the client certificates accepted here
 }
 
