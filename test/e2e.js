@@ -189,11 +189,11 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   ok(can.a1 || can.a2, "at least one machine's HAProxy can serve HTTP/3", s.machines.map(m => [m.name, m.http3, m.http3Why]));
   ok(s.machines.every(m => can[m.name] === !m.http3Why), "a machine that can't says why", s.machines.map(m => [m.name, m.http3, m.http3Why]));
   for (const [n, q] of [["a1", B + 441], ["a2", B + 442]]) {
-    r = await get(q, "blog.test", "/x", { tls: 1 });
+    r = await get(q, "open.blog.test", "/x", { tls: 1 });
     const udp = d("exec", NET + "-" + n, "sh", "-c", "grep -ci ':01BB ' /proc/net/udp || true") !== "0";
     ok(r.code === 200 && (r.h["alt-svc"] === 'h3=":443"; ma=86400') === can[n] && udp === can[n], n + (can[n] ? " offers HTTP/3 and listens for it" : " serves its websites without HTTP/3"), [r.code, r.h["alt-svc"], udp]);
     if (!can[n]) continue;
-    r = h3(n, "blog.test");
+    r = h3(n, "open.blog.test");
     ok(/^200 .*"name":"one".*"proto":"https"/.test(r), n + " answers a request over HTTP/3", r);
     ok(/^403 This website needs a client certificate/.test(h3(n, "vault.blog.test")), n + " asks for client certificates over HTTP/3 too");
   }
