@@ -214,6 +214,7 @@ func newID() string { return strconv.FormatInt(time.Now().UnixNano(), 10) }
 // responses.
 type Secrets struct {
 	Cloudflare string `json:"cloudflare"`
+	Failover   string `json:"failover"` // a Cloudflare token that backup locations get
 	GitHub     string `json:"github"`
 	Mail       string `json:"mail"`
 	MailFor    string `json:"mailFor"` // the account that password belongs to

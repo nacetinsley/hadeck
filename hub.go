@@ -47,6 +47,8 @@ type link struct {
 
 	updating  bool
 	updFailed string
+
+	secretsTried time.Time
 }
 
 type pending struct {
@@ -523,19 +525,21 @@ func (r *Rollout) set(id, state string) {
 
 const tooOldForClientCerts = "this machine runs an older hadeck that can't ask for client certificates; update it on the Updates page"
 
-// tooOld says why a machine can't run what its location should, if the reason
-// is that hadeck there is older than the controller.
-func tooOld(st State, group string, rep *Report) string {
-	if st.group(group).SharedAddress != "" && rep.Share == nil {
+const tooOldToShare = "this machine runs an older hadeck that can't share an address; update it on the Updates page"
+
+// tooOld says why a machine's hadeck can't do what its location now asks of
+// it. It would accept the configuration and ignore that part.
+func tooOld(ap *Applied, group string, rep *Report) string {
+	switch {
+	case ap.State.group(group).SharedAddress != "" && rep.Share == nil:
 		return tooOldToShare
-	}
-	if clientCAFor(st, group) != "" && rep.Env.ClientCADir == "" {
-		return tooOldForClientCerts
+	case rep.Failover == nil && len(watches(ap.State, group)) > 0:
+		return tooOldToWatch
+	case clientCAFor(ap.State, group) != "" && rep.Env.ClientCADir == "":
+		return tooOldForClientCerts // it would turn away everyone who needs a certificate
 	}
 	return ""
 }
-
-const tooOldToShare = "this machine runs an older hadeck that can't share an address; update it on the Updates page"
 
 type target struct {
 	id, name string
@@ -634,8 +638,11 @@ func (h *Hub) rollout(group string, next Applied, takeover []string) (err error)
 			continue
 		}
 		rep := h.links[m.ID].report
-		if why := tooOld(next.State, group, rep); why != "" {
-			err = fmt.Errorf("%s: %s first", m.Name, why)
+		if g := next.State.group(group); g.SharedAddress != "" && rep.Share == nil {
+			err = fmt.Errorf("%s runs an older hadeck that can't share an address. Update it on the Updates page first", m.Name)
+		}
+		if clientCAFor(next.State, group) != "" && rep.Env.ClientCADir == "" {
+			err = fmt.Errorf("%s runs an older hadeck that can't ask for client certificates. Update it on the Updates page first", m.Name)
 		}
 		t := target{m.ID, m.Name, bundleFor(&next, group, rep.Env), slices.Contains(takeover, m.ID)}
 		targets = append(targets, t)
@@ -785,12 +792,10 @@ func (h *Hub) behind(group string, ap *Applied) []target {
 			continue // needs the user's decision
 		}
 		b := bundleFor(ap, group, l.report.Env)
-		// An older agent would accept the configuration and ignore the address,
-		// or turn away everyone who needs a client certificate.
-		if why := tooOld(ap.State, group, l.report); why != "" {
-			l.failed, l.failMsg, l.failOut = b.ID, why, ""
+		if old := tooOld(ap, group, l.report); old != "" {
+			l.failed, l.failMsg, l.failOut = b.ID, old, ""
 			continue
-		} else if l.failMsg == tooOldToShare || l.failMsg == tooOldForClientCerts {
+		} else if l.failMsg == tooOldToShare || l.failMsg == tooOldToWatch || l.failMsg == tooOldForClientCerts {
 			l.failed, l.failMsg = "", ""
 		}
 		if l.report.Running != b.ID && l.failed != b.ID {
@@ -827,8 +832,8 @@ func (h *Hub) retry(id string, takeover bool) error {
 	h.mu.Lock()
 	rep := h.link(id).report
 	h.mu.Unlock()
-	if why := tooOld(ap.State, group, rep); why != "" {
-		return bad("%s: %s", m.Name, why)
+	if old := tooOld(ap, group, rep); old != "" {
+		return bad("%s: %s", m.Name, old)
 	}
 	b := bundleFor(ap, group, rep.Env)
 	res, err := h.do(id, Job{Kind: "apply", Bundle: b, Takeover: takeover}, jobTime)
@@ -846,6 +851,7 @@ func (h *Hub) retry(id string, takeover bool) error {
 func (h *Hub) loop() {
 	for {
 		h.reconcile()
+		h.shareSecrets()
 		time.Sleep(3 * time.Second)
 	}
 }
@@ -1102,6 +1108,9 @@ func describe(ap *Applied, st State, g Group) []string {
 	}
 	for _, s := range oldSvc {
 		out = append(out, "Removes service "+s.Name)
+	}
+	if ap != nil && len(out) == 0 && watchLines(watches(ap.State, g.ID)) != watchLines(watches(st, g.ID)) {
+		out = append(out, "Changes what this location watches for failover")
 	}
 	slices.Sort(out)
 	return out

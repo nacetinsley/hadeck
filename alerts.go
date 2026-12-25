@@ -28,6 +28,7 @@ type sight struct {
 	detail string
 	fixed  string // the same thing, once it's over
 	from   string // the machine that noticed, if others may notice it too
+	urgent bool   // reported at once
 }
 
 const (
@@ -71,7 +72,7 @@ func (w watchlist) look(now time.Time, sights []sight, wait, settle time.Duratio
 			}
 			a.Over = time.Time{}
 			a.Title, a.Detail, a.Fixed, a.From = s.title, s.detail, s.fixed, s.from
-			a.Due = a.Due || now.Sub(a.Since) >= wait
+			a.Due = a.Due || s.urgent || now.Sub(a.Since) >= wait
 		case a == nil:
 		case !a.Due:
 			delete(w, s.key)
@@ -94,7 +95,7 @@ func (w watchlist) look(now time.Time, sights []sight, wait, settle time.Duratio
 	// due makes that one email.
 	for k, a := range w {
 		if a.Over.IsZero() {
-			if urgentFresh && !a.Told && now.Sub(a.Since) >= wait/2 {
+			if urgentFresh && !a.Told && (a.Due || now.Sub(a.Since) >= wait/2) {
 				a.Due = true
 				fresh = append(fresh, k)
 			}
@@ -502,6 +503,7 @@ func (h *Hub) sights(now time.Time) ([]sight, error) {
 	}
 
 	out = append(out, shareSights(machines, place)...)
+	out = append(out, failoverSights(h.failover())...)
 
 	// Names come from what is in service, which can differ from the draft.
 	names, expiring := map[string]string{}, map[string]CertInfo{}
