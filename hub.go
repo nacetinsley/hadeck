@@ -965,6 +965,7 @@ type ServerHealth struct {
 	Machine string `json:"machine"`
 	Path    string `json:"path"`
 	Server  string `json:"server"`
+	Own     bool   `json:"own"`    // only this location uses it
 	Status  string `json:"status"` // up, down, off, unknown
 	Detail  string `json:"detail"`
 
@@ -974,15 +975,16 @@ type ServerHealth struct {
 // health maps each website in service to how every machine sees its servers.
 func (h *Hub) health() map[string][]ServerHealth {
 	out := map[string][]ServerHealth{}
-	for _, e := range h.servers(false) {
+	for _, e := range h.servers() {
 		out[e.site] = append(out[e.site], e)
 	}
 	return out
 }
 
-// servers lists every server as each machine sees it. With all, that includes
-// machines that can't say at the moment.
-func (h *Hub) servers(all bool) []ServerHealth {
+// servers lists every server as each machine that uses it sees it. That includes
+// machines that can't say at the moment: a server that nobody can ask about is
+// neither up nor down.
+func (h *Hub) servers() []ServerHealth {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := []ServerHealth{}
@@ -991,9 +993,6 @@ func (h *Hub) servers(all bool) []ServerHealth {
 		var live LiveStatus
 		if h.online(m.ID) {
 			live = h.links[m.ID].report.Live
-		}
-		if !live.Running && !all {
-			continue
 		}
 		if _, ok := applied[m.Group]; !ok {
 			applied[m.Group], _ = h.store.applied(m.Group)
@@ -1011,9 +1010,12 @@ func (h *Hub) servers(all bool) []ServerHealth {
 		}
 		add := func(key, backend, path string, p Pool) {
 			for i, s := range p.Servers {
+				if !s.at(m.Group) {
+					continue
+				}
 				v, ok := live.Backends[backend][fmt.Sprintf("s%d", i+1)]
 				e := ServerHealth{site: key, machine: m.ID, Group: m.Group, Machine: m.Name, Path: path,
-					Server: fmt.Sprintf("%s:%d", s.Address, s.Port), Status: "unknown", Detail: v.Check}
+					Server: fmt.Sprintf("%s:%d", s.Address, s.Port), Own: s.Group != "", Status: "unknown", Detail: v.Check}
 				switch {
 				case !ok:
 					if s.Disabled {

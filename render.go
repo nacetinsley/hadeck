@@ -56,15 +56,15 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 		tls = tls || site.TLS != "off"
 		acme = acme || site.TLS == "acme"
 		if site.Kind == "proxy" && site.Status == "live" {
-			dns = dns || site.Pool.usesDNS(env)
+			dns = dns || site.Pool.usesDNS(env, groupID)
 			for i := range site.Paths {
-				dns = dns || site.Paths[i].Pool.usesDNS(env)
+				dns = dns || site.Paths[i].Pool.usesDNS(env, groupID)
 			}
 		}
 	}
 
 	for _, x := range st.servicesIn(groupID) {
-		dns = dns || x.Status == "live" && x.Pool.usesDNS(env)
+		dns = dns || x.Status == "live" && x.Pool.usesDNS(env, groupID)
 	}
 
 	w("global")
@@ -332,14 +332,14 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 			w("backend hadeck_limit_%s", site.ID)
 			w("    stick-table type ipv6 size 100k expire %ds store http_req_rate(%ds)", site.LimitSeconds, site.LimitSeconds)
 		}
-		renderPool(w, env, site.ID, site, site.Pool, nil)
+		renderPool(w, env, groupID, site.ID, site, site.Pool, nil)
 		for i := range site.Paths {
-			renderPool(w, env, fmt.Sprintf("%s__path%d", site.ID, i+1), site, site.Paths[i].Pool, &site.Paths[i])
+			renderPool(w, env, groupID, fmt.Sprintf("%s__path%d", site.ID, i+1), site, site.Paths[i].Pool, &site.Paths[i])
 		}
 	}
 	for _, x := range st.servicesIn(groupID) {
 		if x.Status == "live" {
-			renderService(w, env, x, s.IPv6, logs)
+			renderService(w, env, groupID, x, s.IPv6, logs)
 		}
 	}
 	if x := strings.TrimSpace(s.ExtraSections); x != "" {
@@ -404,7 +404,7 @@ func configID(body, certPrint string) string {
 	return hex.EncodeToString(h[:8])
 }
 
-func renderPool(w func(string, ...any), env RenderEnv, name string, site Site, p Pool, path *Path) {
+func renderPool(w func(string, ...any), env RenderEnv, group, name string, site Site, p Pool, path *Path) {
 	w("")
 	if path == nil {
 		w("# %s", site.Name)
@@ -454,6 +454,9 @@ func renderPool(w func(string, ...any), env RenderEnv, name string, site Site, p
 	writeCustom(w, p)
 	w("    default-server check inter 5s fall 3 rise 2")
 	for i, s := range p.Servers {
+		if !s.at(group) {
+			continue
+		}
 		line := serverLine(env, i, s)
 		if s.TLS {
 			// Name to present to, and expect from, the server.

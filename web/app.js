@@ -150,18 +150,26 @@ function siteStatus(site) {
   if (site.kind === "redirect") return ["idle", "Redirect", "muted"];
   const all = S.health[site.id] || [], use = all.filter(x => x.status !== "off");
   if (!use.length) return ["idle", "Not live yet", "muted"];
-  const down = [...new Set(use.filter(x => x.status === "down").map(x => x.server))], n = new Set(use.map(x => x.server)).size;
-  if (use.every(x => x.status === "unknown")) return ["idle", "Status unknown", "muted"];
-  if (!down.length) return ["up", n === 1 ? "Server up" : "All " + n + " servers up", "good"];
-  let why = down.map(server => {
-    const seen = use.filter(x => x.server === server), bad = seen.filter(x => x.status === "down");
-    // When only some machines can't reach it, the network is the likelier cause.
-    const some = bad.length < seen.length ? "only from " + list([...new Set(bad.map(x => x.machine))]) : "";
-    return [server, [list([...new Set(bad.map(x => x.detail).filter(Boolean))]), some].filter(Boolean).join(", ")];
-  });
-  if (down.length === n && new Set(why.map(w => w[1])).size === 1) why = [why[0][1]].filter(Boolean);
-  else why = why.slice(0, 3).map(w => w.filter(Boolean).join(", ")).concat(down.length > 3 ? down.length - 3 + " more" : []);
-  const text = down.length < n ? down.length + " of " + n + " servers down" : n === 1 ? "Server down" : "All servers down";
+  // Two locations can each have a server at the same private address.
+  const servers = new Map();
+  for (const x of use) { const k = x.server + (x.own ? "@" + x.group : ""); servers.set(k, [...servers.get(k) || [], x]); }
+  const n = servers.size, down = [], some = []; let unknown = 0;
+  for (const seen of servers.values()) {
+    // A machine that can't say, for example because it isn't connected, has no part in this.
+    const by = x => x.group + " " + x.machine, known = seen.filter(x => x.status !== "unknown"), bad = known.filter(x => x.status === "down");
+    if (!known.length) unknown++;
+    if (!bad.length) continue;
+    // A server that only some machines can't reach isn't down.
+    const all = new Set(bad.map(by)).size === new Set(known.map(by)).size, x = seen[0];
+    (all ? down : some).push([x.server + (x.own && S.state.groups.length > 1 ? " at " + groupName(x.group) : ""),
+      [list([...new Set(bad.map(x => x.detail).filter(Boolean))]), !all && "only from " + list([...new Set(bad.map(x => x.machine))])].filter(Boolean).join(", ")]);
+  }
+  if (unknown === n) return ["idle", "Status unknown", "muted"];
+  const bad = [...down, ...some];
+  if (!bad.length) return unknown ? ["up", n - unknown + " of " + n + " servers up, " + unknown + " unknown", "muted"] : ["up", n === 1 ? "Server up" : "All " + n + " servers up", "good"];
+  let why = bad.slice(0, 3).map(w => w.filter(Boolean).join(", ")).concat(bad.length > 3 ? bad.length - 3 + " more" : []);
+  if (down.length === n && new Set(down.map(w => w[1])).size === 1) why = [down[0][1]].filter(Boolean);
+  const text = !down.length ? "Not reachable from every machine" : down.length < n ? down.length + " of " + n + " servers down" : n === 1 ? "Server down" : "All servers down";
   return [use.some(x => x.status === "up") ? "part" : "down", text + (why.length ? ": " + why.join("; ") : ""), "bad"];
 }
 const certFor = d => S.certs.some(c => !c.auto && c.domains.some(n => n === d || (n.startsWith("*.") && d.endsWith(n.slice(1)) && !d.slice(0, -n.length + 1).includes("."))));
@@ -217,10 +225,12 @@ function failoverStatus(s, v, slot) {
 const newServer = () => ({ address: "", port: 80, tls: false, tlsVerify: false, weight: 100, backup: false, disabled: false });
 const newPool = () => ({ servers: [newServer()], balance: "roundrobin", sticky: false, healthPath: "", hostHeader: "", customLines: "" });
 // tcp: for a service, where HTTPS and a usual port mean nothing.
-function serversEditor(pool, tcp) {
+// s is the website or service, whose locations can each have servers of their own.
+function serversEditor(s0, pool, tcp) {
   const box = h("fieldset");
   const draw = () => box.replaceChildren(h("legend", 0, "Servers"), ...pool.servers.map((s, i) => {
     const port = h("input", { type: "number", min: "1", max: "65535", "aria-label": "Port", required: true, placeholder: tcp ? "Port" : null, value: String(s.port || ""), oninput: e => s.port = Number(e.target.value) });
+    const places = S.state.groups.filter(g => s0.groups.includes(g.id) || g.id === s.group), choose = places.length > 1 || s.group;
     const open = s.open || s.backup || s.disabled || s.weight !== 100;
     return h("div.server" + (tcp ? ".tcp" : ""), 0,
       h("input", { placeholder: tcp ? "192.168.1.30 or db.lan" : "192.168.1.20 or nas.lan", "aria-label": "Server address", spellcheck: "false", value: s.address, required: true, oninput: e => s.address = e.target.value,
@@ -229,12 +239,14 @@ function serversEditor(pool, tcp) {
       !tcp && h("label.check", 0, h("input", { type: "checkbox", checked: s.tls, onchange: e => { s.tls = e.target.checked; draw(); } }), "HTTPS"),
       h("div.row", 0, h("button.link", { type: "button", onclick: () => { s.open = !open; draw(); } }, open ? "Less" : "More"),
         pool.servers.length > 1 && h("button.link.danger", { type: "button", "aria-label": "Remove server " + (s.address || i + 1), onclick: () => { pool.servers.splice(i, 1); draw(); } }, "Remove")),
-      (open || s.tls) && h("div.more", 0,
+      (open || s.tls || choose) && h("div.more", 0,
+        choose && h("label.row", 0, "Used by", h("select", { onchange: e => s.group = e.target.value }, [["", "Every location"], ...places.map(g => [g.id, "Only " + g.name])].map(([v, t]) => h("option", { value: v, selected: (s.group || "") === v }, t)))),
         s.tls && check(s, "tlsVerify", "Verify its certificate"),
         open && check(s, "backup", "Only use if the others are down"), open && check(s, "disabled", "Paused"),
         open && pool.servers.length > 1 && h("label.row", 0, "Weight", h("input", { type: "number", min: "1", max: "256", value: String(s.weight), oninput: e => s.weight = Number(e.target.value) }))));
-  }), h("div", 0, h("button", { type: "button", onclick: () => { pool.servers.push({ ...newServer(), ...(tcp && { port: pool.servers[0]?.port }) }); draw(); box.querySelectorAll(".server > input:first-child")[pool.servers.length - 1].focus(); } }, "Add server")));
-  draw(); return box;
+  }), h("div", 0, h("button", { type: "button", onclick: () => { pool.servers.push({ ...newServer(), ...(tcp && { port: pool.servers[0]?.port }) }); draw(); box.querySelectorAll(".server > input:first-child")[pool.servers.length - 1].focus(); } }, "Add server")),
+    s0.groups.length > 1 && h("p.small.muted", 0, "A server that only one location can reach, such as one with a private address, should be used by that location only. The others then neither send visitors to it nor check it."));
+  draw(); return Object.assign(box, { draw });
 }
 function usersEditor(s) {
   const box = h("div.form");
@@ -302,7 +314,7 @@ pages.website = (main, id) => {
     s.kind === "proxy" && page("errorPage", "Page for when your servers can't be reached", "Something went wrong", "HTML that visitors see instead of HAProxy's own message when no server answers, with status 502, 503 or 504. Errors your servers send themselves are passed on as they are. Leave empty for HAProxy's message."),
     h("p.small.muted", 0, "Each page is one file of up to 10,000 bytes. Put styles in the page itself, and link to images that are kept somewhere else, since this website can't serve them then.")].filter(Boolean));
   s.failover ||= { main: "", backup: "", manual: false };
-  let users, cert;
+  let users, cert, servers = [];
   const drawFail = () => { const f = s.failover, gs = S.state.groups.filter(g => s.groups.includes(g.id));
     if (!gs.some(g => g.id === f.main)) f.main = "";
     if (!f.main) f.backup = ""; else if (f.backup === f.main || !gs.some(g => g.id === f.backup)) f.backup = gs.find(g => g.id !== f.main)?.id || "";
@@ -317,14 +329,14 @@ pages.website = (main, id) => {
         ...noAddress.map(x => h("div.note", 0, h("p", 0, "Enter the public address of " + groupName(x) + " in ", h("a", { href: "#/location/" + x }, "its settings"), " first.")))]].flat().filter(Boolean)); };
   const drawProtect = () => protect.replaceChildren(h("h2", 0, "Who can visit"), ...(s.kind === "proxy" ? [users = usersEditor(s), cert = certEditor(s), limitEditor(s)] : []),
     area(s, "allow", "Only allow these addresses", { placeholder: "192.168.0.0/16", hint: "One address or range per line. Leave empty to allow everyone." }));
-  const drawPaths = () => paths.replaceChildren(...s.paths.map((p, i) => h("div.path", 0,
+  const drawPaths = () => { servers.length = Math.min(servers.length, 1); paths.replaceChildren(...s.paths.map((p, i) => h("div.path", 0,
     h("div.head", 0, h("h3", 0, "Path rule"), h("button.link.danger", { type: "button", onclick: () => { s.paths.splice(i, 1); drawPaths(); } }, "Remove")),
     input(p, "path", "Addresses starting with", { placeholder: "/api", required: true }), check(p, "strip", "Remove this part before passing the request on"),
-    serversEditor(p.pool), h("details", 0, h("summary", 0, "More options"), h("div.form", 0, poolOptions(p.pool))))),
-    h("div", 0, h("button", { type: "button", onclick: () => { s.paths.push({ path: "", strip: false, pool: newPool() }); drawPaths(); } }, "Send a path elsewhere")));
+    servers[i + 1] = serversEditor(s, p.pool), h("details", 0, h("summary", 0, "More options"), h("div.form", 0, poolOptions(p.pool))))),
+    h("div", 0, h("button", { type: "button", onclick: () => { s.paths.push({ path: "", strip: false, pool: newPool() }); drawPaths(); } }, "Send a path elsewhere"))); };
   const drawDest = () => { dest.replaceChildren(
     select(s, "kind", "What should it do?", [["proxy", "Send visitors to my servers"], ["redirect", "Redirect to another address"]], { onchange: () => { drawDest(); drawProtect(); drawOwn(); drawHeads(); } }),
-    ...(s.kind === "proxy" ? [serversEditor(s.pool), paths] : [
+    ...(s.kind === "proxy" ? [servers[0] = serversEditor(s, s.pool), paths] : [
       input(s, "redirectTo", "Redirect to", { placeholder: "https://example.com", required: true }), check(s, "redirectKeep", "Keep the page address", { hint: "/page goes to https://example.com/page" }),
       select(s, "redirectCode", "Type", [[302, "Temporary (302)"], [301, "Permanent (301)"], [307, "Temporary, keep method (307)"], [308, "Permanent, keep method (308)"]])])); drawPaths(); };
   const drawTLS = () => { users?.draw(); cert?.draw(); const a = S.acme[s.id], set = S.state.settings; secure.replaceChildren(...[
@@ -347,7 +359,7 @@ pages.website = (main, id) => {
     h("section.panel.pad", 0,
       area(s, "domains", "Domains", { placeholder: "example.com\nwww.example.com", required: true, hint: "One per line. *.example.com matches every name directly or further below it." }),
       input(s, "name", "Name", { hint: "Optional. Shown in this interface only." }),
-      S.state.groups.length > 1 && groupsPicker(s, drawFail),
+      S.state.groups.length > 1 && groupsPicker(s, () => { drawFail(); for (const e of servers) e.draw(); }),
       select(s, "status", "Status", [["live", "Live"], ["maintenance", "Show a maintenance page"], ["off", "Turned off"]])),
     h("section.panel.pad", 0, dest), h("section.panel.pad", 0, secure), h("section.panel.pad", 0, protect),
     heads,
@@ -507,7 +519,7 @@ pages.service = (main, id) => {
   const isNew = id === "new", src = S.state.services.find(s => s.id === id);
   if (!isNew && !src) { main.replaceChildren(h("p", 0, "That service no longer exists."), h("a", { href: "#/services" }, "All services")); return; }
   const s = isNew ? { name: "", status: "live", groups: [S.state.groups[0].id], port: "", allow: [], idle: 3600, sendProxy: false, pool: { ...newPool(), servers: [{ ...newServer(), port: "" }] } } : structuredClone(src);
-  const slot = h("div"), who = h("div");
+  const slot = h("div"), who = h("div"), servers = serversEditor(s, s.pool, true);
   const drawWho = () => who.replaceChildren(...(s.allow.length ? [] : [h("div.note", 0, h("p", 0, "Anyone who can reach these machines can connect. For a database or anything else private, list who may."))]));
   const allow = area(s, "allow", "Only allow these addresses", { placeholder: "192.168.0.0/16", hint: "One address or range per line. Leave empty to allow everyone." });
   allow.addEventListener("input", drawWho); drawWho();
@@ -518,9 +530,9 @@ pages.service = (main, id) => {
     h("section.panel.pad", 0,
       input(s, "name", "Name", { placeholder: "Database", required: true, maxlength: "80" }),
       input(s, "port", "Port to connect to", { type: "number", min: "1", max: "65535", placeholder: "5432", required: true, hint: "TCP only. Open it in the firewall, and in Docker add it to the container's ports." }),
-      S.state.groups.length > 1 && groupsPicker(s),
+      S.state.groups.length > 1 && groupsPicker(s, () => servers.draw()),
       select(s, "status", "Status", [["live", "Live"], ["off", "Turned off"]])),
-    h("section.panel.pad", 0, serversEditor(s.pool, true), h("p.small.muted", 0, "Connections are passed on unchanged, including any encryption.")),
+    h("section.panel.pad", 0, servers, h("p.small.muted", 0, "Connections are passed on unchanged, including any encryption.")),
     h("section.panel.pad", 0, h("h2", 0, "Who can connect"), allow, who),
     h("section.panel.pad", 0, h("details", 0, h("summary", 0, "More options"), h("div.form", 0,
       balanceSelect(s.pool),

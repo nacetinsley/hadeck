@@ -89,6 +89,9 @@ func (st *State) normalizeServices() error {
 			}
 			owner[key] = s.Name
 		}
+		if err := st.checkPlaces(s.Pool, s.Groups); err != nil {
+			return fmt.Errorf("%s: %w", s.Name, err)
+		}
 	}
 	return nil
 }
@@ -131,7 +134,7 @@ func (s *Service) normalize() error {
 	return s.Pool.normalize()
 }
 
-func renderService(w func(string, ...any), env RenderEnv, s Service, ipv6, logs bool) {
+func renderService(w func(string, ...any), env RenderEnv, group string, s Service, ipv6, logs bool) {
 	w("")
 	w("# %s", s.Name)
 	w("listen hadeck_tcp_%s", s.ID)
@@ -157,6 +160,9 @@ func renderService(w func(string, ...any), env RenderEnv, s Service, ipv6, logs 
 	writeCustom(w, s.Pool)
 	w("    default-server check inter 5s fall 3 rise 2")
 	for i, x := range s.Pool.Servers {
+		if !x.at(group) {
+			continue
+		}
 		line := serverLine(env, i, x)
 		if s.SendProxy {
 			line += " send-proxy-v2"
