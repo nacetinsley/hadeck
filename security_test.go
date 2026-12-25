@@ -104,6 +104,73 @@ func TestVisitorsCantPassForOthers(t *testing.T) {
 	})
 }
 
+// A body that trickles in is cut off, so a slow sender can't tie up a
+// connection for ever; uploading a release is the one body let run long.
+func TestSlowRequestBodyIsBounded(t *testing.T) {
+	st, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := newHub(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &WebServer{hub: h, sessions: map[string]time.Time{}, fails: map[string]*loginFails{}}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A short read timeout stands in for the real one, so the test is quick.
+	srv := &http.Server{Handler: s.routes(), ReadTimeout: 300 * time.Millisecond, ReadHeaderTimeout: 300 * time.Millisecond}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	addr := ln.Addr().String()
+
+	// Sign in, so the upload case counts as authenticated.
+	code, _ := st.setupCode()
+	req, _ := http.NewRequest("POST", "http://"+addr+"/api/setup", strings.NewReader(`{"code":"`+code+`","password":"a good long password"}`))
+	req.Header.Set("X-Hadeck", "1")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	var cookie string
+	for _, c := range res.Cookies() {
+		if c.Name == "hadeck" {
+			cookie = c.Value
+		}
+	}
+	if cookie == "" {
+		t.Fatal("no session cookie after setup")
+	}
+
+	// stall opens a request that promises 40 bytes but sends only a few, then
+	// waits for the server. It returns how long the server kept the connection
+	// before closing it, or 3s if it was still open.
+	stall := func(path, extra string) time.Duration {
+		c, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		fmt.Fprintf(c, "POST %s HTTP/1.1\r\nHost: x\r\nX-Hadeck: 1\r\n%sContent-Length: 40\r\nConnection: close\r\n\r\nhi", path, extra)
+		start := time.Now()
+		c.SetReadDeadline(time.Now().Add(3 * time.Second))
+		io.ReadAll(c) // returns when the server closes the connection, else on the deadline
+		return time.Since(start)
+	}
+
+	// An ordinary endpoint: the server gives up near the read timeout.
+	if d := stall("/api/login", ""); d > 2*time.Second {
+		t.Errorf("a slow body was not cut off: the server waited %v", d)
+	}
+	// The upload endpoint: the body is allowed to keep coming.
+	if d := stall("/api/updates/upload", "Cookie: hadeck="+cookie+"\r\n"); d < 2*time.Second {
+		t.Errorf("an upload was cut off after %v; it should be allowed to run long", d)
+	}
+}
+
 // Whoever was signed in before the password was reset is out for good.
 func TestResetEndsSessions(t *testing.T) {
 	st, err := openStore(t.TempDir())
