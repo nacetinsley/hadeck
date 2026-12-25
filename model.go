@@ -40,6 +40,8 @@ type Group struct {
 	UnknownHost    string   `json:"unknownHost"` // "404", "drop" or "site:<id>"
 	TrustedProxies []string `json:"trustedProxies"`
 	SharedAddress  string   `json:"sharedAddress"` // empty: each machine only has its own
+	PublicAddress  string   `json:"publicAddress"` // where visitors reach this location; needed for failover
+	PublicAddress6 string   `json:"publicAddress6"`
 	ExtraSections  string   `json:"extraSections"`
 	Requests       bool     `json:"requests"`  // machines remember recent requests
 	HTTP3          bool     `json:"http3"`     // also serve HTTPS websites over HTTP/3, where HAProxy can
@@ -72,8 +74,9 @@ type Site struct {
 	Headers []Header `json:"headers"`
 
 	// The person's own HTML. Empty: hadeck's page, and HAProxy's.
-	MaintenancePage string `json:"maintenancePage"`
-	ErrorPage       string `json:"errorPage"` // when no server gives an answer
+	MaintenancePage string   `json:"maintenancePage"`
+	ErrorPage       string   `json:"errorPage"` // when no server gives an answer
+	Failover        Failover `json:"failover"`
 }
 
 // Header sets or removes one header, on requests to the servers or on
@@ -288,6 +291,11 @@ func (st *State) normalize() error {
 			if site.ClientCert && st.group(g).ClientCAs == "" {
 				return fmt.Errorf("%s asks for a client certificate, but %s doesn't know which ones to accept; add the certificate authorities in the location's settings first", site.label(), st.group(g).Name)
 			}
+		}
+		if err := st.checkFailover(site); err != nil {
+			return fmt.Errorf("%s: %w", site.label(), err)
+		}
+		for _, g := range site.Groups {
 			if site.Status == "off" {
 				continue
 			}
@@ -338,11 +346,16 @@ func (g *Group) normalize() error {
 		}
 		g.SharedAddress = a.String()
 	}
-	cas, err := cleanCAs(g.ClientCAs)
-	if err != nil {
+	var err error
+	if g.PublicAddress, err = publicAddress(g.PublicAddress, false); err != nil {
 		return err
 	}
-	g.ClientCAs = cas
+	if g.PublicAddress6, err = publicAddress(g.PublicAddress6, true); err != nil {
+		return err
+	}
+	if g.ClientCAs, err = cleanCAs(g.ClientCAs); err != nil {
+		return err
+	}
 	if g.HTTPPort == g.HTTPSPort {
 		return fmt.Errorf("HTTP and HTTPS need different ports")
 	}

@@ -36,13 +36,14 @@ type Bundle struct {
 
 type Job struct {
 	ID       string            `json:"id"`
-	Kind     string            `json:"kind"` // check, apply, rollback, tokens, update, requests
+	Kind     string            `json:"kind"` // check, apply, rollback, tokens, update, requests, failover, return
 	Bundle   Bundle            `json:"bundle"`
 	Takeover bool              `json:"takeover"`
 	Tokens   map[string]string `json:"tokens"`
 	Version  string            `json:"version"`
 	SHA256   string            `json:"sha256"`
 	Site     string            `json:"site"`
+	Secrets  *FailoverSecrets  `json:"secrets,omitempty"`
 }
 
 type Result struct {
@@ -68,7 +69,8 @@ type Report struct {
 	Running  string     `json:"running"` // ID of the config on disk
 	Live     LiveStatus `json:"live"`
 
-	Share *ShareStatus `json:"share"` // nil: this agent is too old for it
+	Share    *ShareStatus    `json:"share"`    // nil: this agent is too old for it
+	Failover *FailoverStatus `json:"failover"` // the same
 
 	HTTP3Why string `json:"http3Why"` // why HAProxy here can't serve HTTP/3, when Env.QUIC is "no"
 
@@ -89,6 +91,7 @@ type Agent struct {
 	dir      string
 	ctl      *Control
 	share    *Sharer
+	watch    *Watcher
 	acmeAddr string
 	cred     credentials
 	shared   bool       // runs inside the controller's process
@@ -109,6 +112,7 @@ func newAgent(o options) *Agent {
 	a := &Agent{dir: o.data, acmeAddr: o.acmeAddr, ctl: &Control{Mode: o.mode, Bin: o.bin, Config: o.config,
 		Socket: filepath.Join(o.data, "haproxy.sock"), ReloadCmd: o.reloadCmd, CheckCmd: o.checkCmd}}
 	a.share = newSharer(o.mode, o.data)
+	a.watch = newWatcher(o.data)
 	// Shown to visitors when no certificate matches; HAProxy also needs at
 	// least one to open the HTTPS port.
 	if err := ensureSelfSigned(a.path("certs", "_default.pem"), []string{"hadeck.invalid"}); err != nil {
@@ -270,8 +274,10 @@ func (a *Agent) run(acmeListen string) error {
 	a.mu.Lock()
 	if kind, cur := a.diskState(); kind == "ours" {
 		a.requests.learn(cur)
+		a.watch.learn(cur)
 	}
 	a.mu.Unlock()
+	go a.watch.loop()
 	go a.requests.listen(acmeListen)
 	if ln, err := net.Listen("tcp", acmeListen); err != nil {
 		log.Printf("agent: can't answer certificate checks: %v", err)
@@ -394,6 +400,7 @@ func (a *Agent) report() Report {
 		addr, _ = shareIn(cur)
 	}
 	r.Share = a.share.status(addr)
+	r.Failover = a.watch.status()
 	switch kind {
 	case "ours":
 		r.Running = idOf(cur)
@@ -477,6 +484,19 @@ func (a *Agent) do(j Job) Result {
 		return Result{OK: true}
 	case "requests":
 		return Result{OK: true, Requests: a.requests.of(j.Site)}
+	case "failover":
+		if j.Secrets == nil {
+			j.Secrets = &FailoverSecrets{}
+		}
+		if err := a.watch.setSecrets(*j.Secrets); err != nil {
+			return fail(err, "")
+		}
+		return Result{OK: true}
+	case "return":
+		if err := a.watch.back(j.Site); err != nil {
+			return fail(err, "")
+		}
+		return Result{OK: true}
 	case "update":
 		if err := a.update(j); err != nil {
 			return fail(err, "")
@@ -610,6 +630,7 @@ func (a *Agent) install(cfg string, certs map[string]string, ca string) (string,
 		return "", err
 	}
 	a.requests.learn(cfg)
+	a.watch.learn(cfg)
 	out, err := a.ctl.reload()
 	if err == nil {
 		err = a.share.apply(cfg)
@@ -621,6 +642,7 @@ func (a *Agent) restore(s snapshot) error {
 	if !s.Exists {
 		os.Remove(a.ctl.Config)
 		a.ctl.halt()
+		a.watch.learn("")
 		if err := a.share.apply(""); err != nil {
 			return err
 		}
