@@ -154,7 +154,7 @@ hadeck doesn't copy websites or their data. The servers at the backup location m
 - **Records are only ever changed between the two public addresses.** A record that points anywhere else is left alone, and reported.
 - **IPv6 (AAAA) records** are switched too if both locations have a public IPv6 address in their settings. Otherwise remove them, or visitors with IPv6 stay at the main location.
 - **Open connections aren't moved**, and visitors follow as their DNS catches up, usually within a few minutes.
-- Every machine needs hadeck 0.8.0 or newer. Before you go back to an older version, turn failover off and apply, because older versions ignore it.
+- Every machine needs hadeck 0.7.0 or newer. Before you go back to an older version, turn failover off and apply, because older versions ignore it.
 
 ## Protecting a website
 
