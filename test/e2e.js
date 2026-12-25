@@ -176,6 +176,8 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   ok(!!s, "server health reaches the controller");
 
   // ---- traffic and recent requests
+  // The visit must come after HAProxy has stopped using the server, or it gets an answer.
+  await until("failing down", async () => { const h = (await state()).health.failing; return h?.length && h.every(x => x.status === "down"); });
   await get(B + 81, "failing.test", "/fail?secret=1");
   const count = async (id, range) => (await api("GET", `/api/traffic/${id}?range=${range}`)).bars.reduce((a, b) => a.map((v, i) => v + b[i + 1]), [0, 0, 0, 0]);
   r = await until("traffic", async () => { const c = await count("blog", "day"); return c[0] >= 6 && c; });
