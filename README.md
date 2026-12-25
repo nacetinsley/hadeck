@@ -143,6 +143,29 @@ Under "Who can visit" on a website's page:
 
 If a proxy or CDN such as Cloudflare is in front, list its addresses under "Trusted proxies" in the location's settings. Otherwise all visitors share a few addresses, and one limit.
 
+## Two-factor sign-in
+
+Under Settings, "Two-factor sign-in" makes signing in to hadeck also take a code from an authenticator app on your phone. One password otherwise controls every machine, so this is worth turning on.
+
+- **Save the recovery codes** it shows. Each signs you in once without the phone.
+- **Codes depend on the time.** The controller's clock may be up to half a minute off.
+- **After five wrong codes** nobody can sign in for a minute, and longer each time it happens again. Only someone who already knows the password gets that far, so change it if this happens without you.
+- **Lost the phone and the codes?** Run `hadeck reset-password` on the controller, which also turns this off.
+
+Versions before 0.7.0 ignore it, and ask only for the password.
+
+## Traffic and recent requests
+
+The websites list shows how many requests each website had in the last hour. "Traffic and requests" on a website's page has graphs of requests, failures and response times for the last 24 hours and 7 days.
+
+- Only requests passed on to your servers are counted, not redirects or visitors HAProxy turned away. "Failed" means a 5xx answer, including those HAProxy gives when no server can be reached.
+- Response times are HAProxy's average over about the last 1,024 requests, so on a quiet website they change slowly.
+- Traffic isn't recorded while the controller is down or a machine isn't connected to it, and a few seconds of it can be missed when you apply changes.
+
+**Recent requests** lists the latest visits to a website, with their answers and what went wrong. It's off until you turn it on under "Recent requests" in a location's settings and apply, because it records visitors' addresses. Each machine keeps the latest 200 answered requests and 100 failed ones per website, in memory only, and sends them to the controller only when you open the page. What follows a `?` in an address isn't kept, since it can hold passwords and tokens. The list starts empty when hadeck restarts on the machine.
+
+HAProxy sends these to the agent over UDP port 8405 on the machine itself. If you changed `-acme-listen`, it's that port. Turning this on also adds the website's ID and domain to each line of HAProxy's own log.
+
 ## Email alerts
 
 Under Settings, "Email alerts" sends an email when:

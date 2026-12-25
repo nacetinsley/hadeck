@@ -131,7 +131,7 @@ func (s *Service) normalize() error {
 	return s.Pool.normalize()
 }
 
-func renderService(w func(string, ...any), env RenderEnv, s Service, ipv6 bool) {
+func renderService(w func(string, ...any), env RenderEnv, s Service, ipv6, logs bool) {
 	w("")
 	w("# %s", s.Name)
 	w("listen hadeck_tcp_%s", s.ID)
@@ -141,7 +141,7 @@ func renderService(w func(string, ...any), env RenderEnv, s Service, ipv6 bool) 
 	} else {
 		w("    bind *:%d", s.Port)
 	}
-	if env.LogTarget != "" {
+	if logs {
 		w("    option tcplog")
 	}
 	w("    option tcpka")

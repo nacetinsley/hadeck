@@ -738,6 +738,7 @@ func (s *WebServer) updateRoutes(auth func(string, handler)) {
 			if err := s.saveSessions(); err != nil {
 				log.Printf("keeping people signed in: %v", err)
 			}
+			h.traffic.save()
 			time.AfterFunc(700*time.Millisecond, func() { // let this reply out first
 				if err := restartSelf(); err != nil {
 					log.Fatal(err) // the service manager starts the new program

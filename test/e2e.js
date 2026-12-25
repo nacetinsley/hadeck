@@ -117,6 +117,7 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   // On an IPv6 socket HAProxy sees IPv4 visitors as IPv6 ones.
   await api("PUT", "/api/groups/" + office, { ...(await state()).state.groups.find(g => g.id === office), ipv6: true });
   ok((await api("POST", "/api/sites", site("Dup", ["both.test"], [office])))._ === 400, "duplicate domain at one location refused");
+  await api("PUT", "/api/groups/main", { ...(await state()).state.groups.find(g => g.id === "main"), requests: true });
   const own = (await api("POST", "/api/certs/selfsigned", { domains: ["blog.test", "*.blog.test"] })).id;
   ca = [d("exec", NET + "-ctl", "cat", `/var/lib/hadeck/certs/${own}.pem`)];
   r = await apply(["main"]);
@@ -173,6 +174,25 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   ok(d("exec", NET + "-b1", "ls", "/var/lib/hadeck-agent/certs") === "_default.pem", "certificates aren't sent where they aren't needed");
   s = await until("health", async () => { const s = await state(); return s.health.blog?.length === 4 && s.health.blog.every(h => h.status === "up") && s; });
   ok(!!s, "server health reaches the controller");
+
+  // ---- traffic and recent requests
+  // The visit must come after HAProxy has stopped using the server, or it gets an answer.
+  await until("failing down", async () => { const h = (await state()).health.failing; return h?.length && h.every(x => x.status === "down"); });
+  await get(B + 81, "failing.test", "/fail?secret=1");
+  const count = async (id, range) => (await api("GET", `/api/traffic/${id}?range=${range}`)).bars.reduce((a, b) => a.map((v, i) => v + b[i + 1]), [0, 0, 0, 0]);
+  r = await until("traffic", async () => { const c = await count("blog", "day"); return c[0] >= 6 && c; });
+  // Two machines, each with three answers from the servers. Redirects don't count.
+  ok(r && r[0] === 6 && r[2] === 0 && (await count("blog", "week"))[0] === 6, "requests are counted per website, over all machines and paths", r);
+  r = await until("failed request counted", async () => { const c = await count("failing", "day"); return c[2] > 0 && c; });
+  ok(r && r[0] === 1 && (await state()).traffic.failing.join() === "1,1", "failures are counted too", r);
+  ok((await api("GET", "/api/traffic/blog?range=x"))._ === 400, "an unknown time range is refused");
+  r = await api("GET", "/api/requests/blog");
+  ok(r.requests.length === 8 && r.machines.length === 2 && r.requests.every(x => ["a1", "a2"].includes(x.machine) && /^\d+\.\d+\.\d+\.\d+$/.test(x.visitor)), "recent requests come from every machine", r);
+  ok(r.requests.some(x => x.status === 301 && !x.server && x.path === "/x?…") && r.requests.some(x => x.status === 200 && x.server === "helper:8002" && x.path === "/api/users"), "and say what was asked and who answered, without what follows the question mark", r.requests);
+  r = (await api("GET", "/api/requests/failing")).requests;
+  ok(r.length === 1 && r[0].status === 503 && /connect/.test(r[0].why), "and why a request failed", r);
+  r = await api("GET", "/api/requests/moved");
+  ok(r.machines.length === 1 && r.machines[0].off && !r.requests.length, "nothing is recorded where it's turned off", r);
 
   // ---- alerts; here a "minute" lasts a second
   const mails = async (path = "/") => JSON.parse(d("exec", NET + "-ctl", "curl", "-s", "http://helper:8026" + path)).map(m => m.replace(/=\r\n/g, "").replace(/=([0-9A-F]{2})/g, (_, x) => String.fromCharCode(parseInt(x, 16))));
@@ -264,6 +284,24 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   ok(!!await until("reconnect", async () => (await state()).machines.every(m => m.state === "current")), "agents reconnect by themselves");
   await sleep(5000);
   ok(before > 0 && await about() === before, "a restart doesn't repeat alerts", [before, await about()]);
+  ok((await count("blog", "day"))[0] >= 6, "traffic survives a restart");
+
+  // ---- two-factor sign-in
+  const totp = (secret, step) => {
+    const bits = [...secret].map(c => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("");
+    const msg = Buffer.alloc(8); msg.writeBigInt64BE(BigInt(step));
+    const m = require("crypto").createHmac("sha1", Buffer.from(bits.match(/.{8}/g).map(b => parseInt(b, 2)))).update(msg).digest();
+    return String((m.readUInt32BE(m[19] & 15) & 0x7fffffff) % 1e6).padStart(6, "0");
+  };
+  const password = "longenough1", key = (await api("POST", "/api/twofactor/new", { password })).secret, step = Math.floor(Date.now() / 30000);
+  r = await api("POST", "/api/twofactor/on", { code: totp(key, step) });
+  ok(r.recovery?.length === 8 && (await state()).twoFactor, "two-factor sign-in can be turned on", r);
+  cookie = "";
+  ok((await api("POST", "/api/login", { password })).needCode && (await state())._ === 401, "the password alone doesn't sign in any more");
+  ok((await api("POST", "/api/login", { password, code: totp(key, step + 1) }))._ === 200 && (await state())._ === 200, "with a code from the phone it does");
+  cookie = "";
+  const code2 = d("exec", NET + "-ctl", "/b/hadeck", "reset-password").match(/[0-9a-f-]{19}/)[0];
+  ok((await api("POST", "/api/setup", { code: code2, password }))._ === 200 && !(await state()).twoFactor, "resetting the password turns it off");
   for (let i = 0; i < 5; i++) await api("POST", "/api/login", { password: "wrong" });
   ok((await api("POST", "/api/login", { password: "longenough1" }))._ === 429, "repeated wrong passwords are locked out");
   }

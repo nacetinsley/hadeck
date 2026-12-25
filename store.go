@@ -239,6 +239,9 @@ type authFile struct {
 	Salt string `json:"salt"`
 	Hash string `json:"hash"`
 	Iter int    `json:"iter"`
+
+	Totp     string   `json:"totp,omitempty"`     // two-factor secret; empty: off
+	Recovery []string `json:"recovery,omitempty"` // hashes of unused recovery codes
 }
 
 func randomHex(n int) string {
@@ -262,7 +265,10 @@ func (s *Store) setPassword(pw string) error {
 	if len(pw) > 1000 {
 		return errors.New("that password is too long")
 	}
-	a := authFile{Salt: randomHex(16), Iter: 600000}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := s.auth() // keeps the second factor
+	a.Salt, a.Iter = randomHex(16), 600000
 	a.Hash = hashPassword(pw, a.Salt, a.Iter)
 	if err := writeJSON(s.path("auth.json"), a); err != nil {
 		return err

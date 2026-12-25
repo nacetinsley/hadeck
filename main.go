@@ -244,6 +244,7 @@ func controller(o options) {
 	go hub.acme.loop()
 	go hub.updateLoop()
 	go hub.alerts.loop()
+	go hub.traffic.loop()
 
 	var local *Agent
 	if o.withAgent {
@@ -294,6 +295,7 @@ func controller(o options) {
 	}()
 	time.AfterFunc(5*time.Second, proved) // both ports are open and nothing has failed
 	waitForStop()
+	hub.traffic.save()
 	if local != nil {
 		local.share.halt()
 		local.ctl.stopSupervised()
