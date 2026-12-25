@@ -391,7 +391,8 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   ok(!!await until("DNS to switch", async () => points() === pub[office]), "DNS switches to the backup location when the main one stops answering", points());
   ok(!!await mailed("email about the switch", /fail\.dns\.test switched to Office/) && (await view()).at === "backup", "and an email says so", await view());
   d("start", NET + "-a1"); t = Date.now();
-  ok(!!await until("DNS to go back", async () => points() === pub.main) && Date.now() - t > 12000, "it goes back once the main location has worked for a while", Date.now() - t);
+  // The wait is 15 seconds here, counted from the start of the first check that got an answer, and a check takes up to 8.
+  ok(!!await until("DNS to go back", async () => points() === pub.main) && Date.now() - t > 6000, "it goes back once the main location has worked for a while", Date.now() - t);
   ok(!!await mailed("email about going back", /fail\.dns\.test is back at Main/), "and an email says that too");
 
   }
