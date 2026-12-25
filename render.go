@@ -21,15 +21,17 @@ type RenderEnv struct {
 	Group       string `json:"group"`
 	Chroot      string `json:"chroot"`
 	LogTarget   string `json:"logTarget"`
-	Daemon      bool   `json:"daemon"`   // HAProxy must put itself in the background
-	CAFile      string `json:"caFile"`   // trusted authorities, where HAProxy can't find the system's
-	ShortDNS    bool   `json:"shortDns"` // the DNS server knows names without dots
-	AcmeAddr    string `json:"acmeAddr"` // where HAProxy reaches the agent's challenge responder
+	Daemon      bool   `json:"daemon"`      // HAProxy must put itself in the background
+	CAFile      string `json:"caFile"`      // trusted authorities, where HAProxy can't find the system's
+	ShortDNS    bool   `json:"shortDns"`    // the DNS server knows names without dots
+	AcmeAddr    string `json:"acmeAddr"`    // where HAProxy reaches the agent's challenge responder
+	ClientCADir string `json:"clientCaDir"` // where client certificate authorities are kept; empty: the agent is too old
 }
 
 // stdEnv stands in for a machine when only the content matters.
 var stdEnv = RenderEnv{CertDir: "/var/lib/hadeck-agent/certs", DefaultCert: "/var/lib/hadeck-agent/certs/_default.pem",
-	Socket: "/var/lib/hadeck-agent/haproxy.sock", User: "haproxy", Group: "haproxy", AcmeAddr: "127.0.0.1:8405"}
+	Socket: "/var/lib/hadeck-agent/haproxy.sock", User: "haproxy", Group: "haproxy", AcmeAddr: "127.0.0.1:8405",
+	ClientCADir: "/var/lib/hadeck-agent/client-ca"}
 
 // quote wraps a value for HAProxy's config parser.
 func quote(s string) string {
@@ -133,6 +135,15 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 		}
 	}
 
+	// Client certificates are asked for on the whole HTTPS port, because that
+	// happens before HAProxy knows the website. Nobody has to send one, and a
+	// bad one doesn't end the connection: only the websites that need one
+	// check it, further down. So the others stay open to everyone.
+	askCert := ""
+	if ca := clientCAFor(st, groupID); ca != "" && env.ClientCADir != "" {
+		askCert = " ca-file " + quote(env.ClientCADir+"/"+caFile(ca)) + " verify optional ca-ignore-err all crt-ignore-err all"
+	}
+
 	w("frontend hadeck_web")
 	addrs := []string{"*"}
 	suffix := ""
@@ -144,7 +155,7 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 		if tls {
 			// The default comes first so visitors with no matching certificate get it.
 			certs := "crt " + quote(env.DefaultCert) + " crt " + quote(env.CertDir)
-			w("    bind %s:%d%s ssl %s alpn h2,http/1.1", a, s.HTTPSPort, suffix, certs)
+			w("    bind %s:%d%s ssl %s alpn h2,http/1.1%s", a, s.HTTPSPort, suffix, certs, askCert)
 		}
 	}
 	w("")
@@ -220,7 +231,7 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 
 	for _, site := range sites {
 		on := onSite(site.ID)
-		if len(site.Allow) > 0 || site.TLS != "off" || site.Kind == "redirect" || site.Status == "maintenance" || len(site.Users) > 0 || site.LimitRequests > 0 {
+		if len(site.Allow) > 0 || site.TLS != "off" || site.Kind == "redirect" || site.Status == "maintenance" || len(site.Users) > 0 || site.LimitRequests > 0 || site.ClientCert {
 			w("")
 			w("    # %s", site.Name)
 		}
@@ -255,6 +266,11 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 			}
 			w("    http-request redirect location %s code %d if %s%s", loc, site.RedirectCode, on, notAcme)
 			continue
+		}
+		if site.ClientCert {
+			// ssl_c_verify also holds for a connection that resumes an earlier one.
+			w("    http-request return status 403 content-type text/plain string \"This website needs a client certificate.\" hdr Cache-Control no-store if %s !{ ssl_c_used }%s", on, notAcme)
+			w("    http-request return status 403 content-type text/plain string \"Your client certificate was not accepted. It may have expired, or come from an authority this website doesn't know.\" hdr Cache-Control no-store if %s !{ ssl_c_verify 0 }%s", on, notAcme)
 		}
 		if site.LimitRequests > 0 {
 			// Before the password, so guessing is limited too. An IPv6 visitor

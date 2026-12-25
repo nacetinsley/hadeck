@@ -130,6 +130,86 @@ func (s *Store) certsFor(st State, group string) (map[string]string, error) {
 	return out, nil
 }
 
+// cleanCAs checks the certificate authorities that sign client certificates,
+// and returns them as PEM without anything else that was pasted along.
+func cleanCAs(text string) (string, error) {
+	var out []byte
+	seen := map[string]bool{}
+	rest := []byte(strings.TrimSpace(text))
+	if len(rest) > 200<<10 {
+		return "", errors.New("the client certificate authorities are too large; keep them under 200 kB")
+	}
+	for len(bytes.TrimSpace(rest)) > 0 {
+		var b *pem.Block
+		if b, rest = pem.Decode(rest); b == nil {
+			return "", errors.New("the client certificate authorities must be PEM certificates; each starts with -----BEGIN CERTIFICATE-----")
+		}
+		if strings.HasSuffix(b.Type, "PRIVATE KEY") {
+			return "", errors.New("the client certificate authorities contain a private key; paste only certificates, and keep the key to yourself")
+		}
+		if b.Type != "CERTIFICATE" {
+			continue
+		}
+		c, err := x509.ParseCertificate(b.Bytes)
+		if err != nil {
+			return "", fmt.Errorf("one of the client certificate authorities can't be read: %w", err)
+		}
+		name := c.Subject.CommonName
+		if name == "" {
+			name = c.Subject.String()
+		}
+		if !c.IsCA && !bytes.Equal(c.RawIssuer, c.RawSubject) {
+			return "", fmt.Errorf("%q is a certificate for one visitor, not an authority; paste the certificate of the authority that signed it", name)
+		}
+		if time.Now().After(c.NotAfter) {
+			return "", fmt.Errorf("the certificate authority %q expired on %s", name, c.NotAfter.Format("2 January 2006"))
+		}
+		if !seen[string(b.Bytes)] {
+			seen[string(b.Bytes)] = true
+			out = append(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: b.Bytes})...)
+		}
+	}
+	return string(out), nil
+}
+
+// caFile names the file a set of client certificate authorities is kept in.
+// The name follows from the content, so a config that names the file says
+// exactly which authorities it trusts, and its ID changes when they do.
+func caFile(pem string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(pem)))[:20] + ".pem"
+}
+
+// writeCA leaves dir holding these authorities and nothing else.
+func writeCA(dir, pem string) error {
+	old, _ := filepath.Glob(filepath.Join(dir, "*.pem"))
+	for _, f := range old {
+		if pem == "" || filepath.Base(f) != caFile(pem) {
+			if err := os.Remove(f); err != nil {
+				return err
+			}
+		}
+	}
+	if pem == "" {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return writeFile(filepath.Join(dir, caFile(pem)), []byte(pem), 0o600)
+}
+
+// readCA returns the authorities kept in dir, or "" when there are none or
+// the file no longer holds what its name says.
+func readCA(dir string) string {
+	files, _ := filepath.Glob(filepath.Join(dir, "*.pem"))
+	for _, f := range files {
+		if b, err := os.ReadFile(f); err == nil && filepath.Base(f) == caFile(string(b)) {
+			return string(b)
+		}
+	}
+	return ""
+}
+
 func writeCert(dir, id string, pem []byte) error {
 	if !reCertID.MatchString(id) {
 		return fmt.Errorf("certificate ID %q is not valid", id)

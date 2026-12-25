@@ -41,7 +41,8 @@ type Group struct {
 	TrustedProxies []string `json:"trustedProxies"`
 	SharedAddress  string   `json:"sharedAddress"` // empty: each machine only has its own
 	ExtraSections  string   `json:"extraSections"`
-	Requests       bool     `json:"requests"` // machines remember recent requests
+	Requests       bool     `json:"requests"`  // machines remember recent requests
+	ClientCAs      string   `json:"clientCAs"` // PEM: whoever signs the client certificates accepted here
 }
 
 type Site struct {
@@ -58,6 +59,7 @@ type Site struct {
 	Users         []User   `json:"users"`         // empty: no password needed
 	LimitRequests int      `json:"limitRequests"` // per visitor address; 0: no limit
 	LimitSeconds  int      `json:"limitSeconds"`
+	ClientCert    bool     `json:"clientCert"` // only visitors with a client certificate the location accepts
 
 	RedirectTo   string `json:"redirectTo"`
 	RedirectKeep bool   `json:"redirectKeep"`
@@ -282,6 +284,9 @@ func (st *State) normalize() error {
 			if !groups[g] {
 				return fmt.Errorf("%s: location %q no longer exists", site.label(), g)
 			}
+			if site.ClientCert && st.group(g).ClientCAs == "" {
+				return fmt.Errorf("%s asks for a client certificate, but %s doesn't know which ones to accept; add the certificate authorities in the location's settings first", site.label(), st.group(g).Name)
+			}
 			if site.Status == "off" {
 				continue
 			}
@@ -332,6 +337,11 @@ func (g *Group) normalize() error {
 		}
 		g.SharedAddress = a.String()
 	}
+	cas, err := cleanCAs(g.ClientCAs)
+	if err != nil {
+		return err
+	}
+	g.ClientCAs = cas
 	if g.HTTPPort == g.HTTPSPort {
 		return fmt.Errorf("HTTP and HTTPS need different ports")
 	}
@@ -423,7 +433,7 @@ func (s *Site) normalize() error {
 		}
 		s.Pool.normalizeEmpty()
 		s.Paths = []Path{}
-		s.Users, s.LimitRequests, s.LimitSeconds = []User{}, 0, 0
+		s.Users, s.LimitRequests, s.LimitSeconds, s.ClientCert = []User{}, 0, 0, false
 		s.Headers = nil
 	case "", "proxy":
 		s.Kind = "proxy"
@@ -512,6 +522,17 @@ func (s *Site) normalizeHeaders() error {
 	return nil
 }
 
+// clientCAFor returns the certificate authorities a location's machines need
+// as a file: none unless a website there asks for client certificates.
+func clientCAFor(st State, group string) string {
+	for _, s := range st.sitesIn(group) {
+		if s.ClientCert && s.Status != "off" {
+			return st.group(group).ClientCAs
+		}
+	}
+	return ""
+}
+
 // maxPage is the most a page of the person's own can hold, in bytes. HAProxy
 // answers from one buffer of 16 kB, headers included, and quietly sends an
 // empty page when one doesn't fit.
@@ -530,6 +551,9 @@ func cleanPage(page *string, what string) error {
 }
 
 func (s *Site) normalizeProtection() error {
+	if s.ClientCert && s.TLS == "off" {
+		return fmt.Errorf("client certificates need HTTPS; choose a certificate for the website first")
+	}
 	if s.Users == nil {
 		s.Users = []User{}
 	}

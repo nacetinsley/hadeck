@@ -491,7 +491,11 @@ func (h *Hub) sendTokens(groups []string, tokens map[string]string) int {
 
 func bundleFor(a *Applied, group string, env RenderEnv) Bundle {
 	cfg := render(a.State, group, certPrint(a.Certs), env)
-	return Bundle{ID: idOf(cfg), Cfg: cfg, Certs: a.Certs}
+	b := Bundle{ID: idOf(cfg), Cfg: cfg, Certs: a.Certs}
+	if env.ClientCADir != "" {
+		b.ClientCA = clientCAFor(a.State, group)
+	}
+	return b
 }
 
 func (h *Hub) lock(group string) *sync.Mutex {
@@ -515,6 +519,20 @@ func (r *Rollout) set(id, state string) {
 			r.Machines[i].State = state
 		}
 	}
+}
+
+const tooOldForClientCerts = "this machine runs an older hadeck that can't ask for client certificates; update it on the Updates page"
+
+// tooOld says why a machine can't run what its location should, if the reason
+// is that hadeck there is older than the controller.
+func tooOld(st State, group string, rep *Report) string {
+	if st.group(group).SharedAddress != "" && rep.Share == nil {
+		return tooOldToShare
+	}
+	if clientCAFor(st, group) != "" && rep.Env.ClientCADir == "" {
+		return tooOldForClientCerts
+	}
+	return ""
 }
 
 const tooOldToShare = "this machine runs an older hadeck that can't share an address; update it on the Updates page"
@@ -616,8 +634,8 @@ func (h *Hub) rollout(group string, next Applied, takeover []string) (err error)
 			continue
 		}
 		rep := h.links[m.ID].report
-		if g := next.State.group(group); g.SharedAddress != "" && rep.Share == nil {
-			err = fmt.Errorf("%s runs an older hadeck that can't share an address. Update it on the Updates page first", m.Name)
+		if why := tooOld(next.State, group, rep); why != "" {
+			err = fmt.Errorf("%s: %s first", m.Name, why)
 		}
 		t := target{m.ID, m.Name, bundleFor(&next, group, rep.Env), slices.Contains(takeover, m.ID)}
 		targets = append(targets, t)
@@ -767,11 +785,12 @@ func (h *Hub) behind(group string, ap *Applied) []target {
 			continue // needs the user's decision
 		}
 		b := bundleFor(ap, group, l.report.Env)
-		// An older agent would accept the configuration and ignore the address.
-		if g := ap.State.group(group); g.SharedAddress != "" && l.report.Share == nil {
-			l.failed, l.failMsg, l.failOut = b.ID, tooOldToShare, ""
+		// An older agent would accept the configuration and ignore the address,
+		// or turn away everyone who needs a client certificate.
+		if why := tooOld(ap.State, group, l.report); why != "" {
+			l.failed, l.failMsg, l.failOut = b.ID, why, ""
 			continue
-		} else if l.failMsg == tooOldToShare {
+		} else if l.failMsg == tooOldToShare || l.failMsg == tooOldForClientCerts {
 			l.failed, l.failMsg = "", ""
 		}
 		if l.report.Running != b.ID && l.failed != b.ID {
@@ -808,8 +827,8 @@ func (h *Hub) retry(id string, takeover bool) error {
 	h.mu.Lock()
 	rep := h.link(id).report
 	h.mu.Unlock()
-	if ap.State.group(group).SharedAddress != "" && rep.Share == nil {
-		return bad("%s: %s", m.Name, tooOldToShare)
+	if why := tooOld(ap.State, group, rep); why != "" {
+		return bad("%s: %s", m.Name, why)
 	}
 	b := bundleFor(ap, group, rep.Env)
 	res, err := h.do(id, Job{Kind: "apply", Bundle: b, Takeover: takeover}, jobTime)
