@@ -179,7 +179,7 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
     r = await get(q, "blog.test", "/x", eve);
     ok(r.code === 200 && r.j?.name === "one", n + " serves its other websites whatever certificate a visitor sends", r);
   }
-
+  r = await get(B + 83, "down.test");
   ok(r.code === 503 && r.b === shown("Down") && r.h["content-type"] === "text/html; charset=utf-8" && r.h["retry-after"] === "300", "maintenance shows the website's own page", r);
   for (const [n, p] of [["a1", B + 81], ["a2", B + 82]]) {
     r = await get(p, "refused.test");
