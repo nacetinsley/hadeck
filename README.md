@@ -143,6 +143,15 @@ Under "Who can visit" on a website's page:
 
 If a proxy or CDN such as Cloudflare is in front, list its addresses under "Trusted proxies" in the location's settings. Otherwise all visitors share a few addresses, and one limit.
 
+## Your own maintenance and error pages
+
+Under "Your own maintenance and error pages" on a website's page, paste the HTML for:
+
+- **The maintenance page.** Visitors see it while the website's status is "Show a maintenance page". Without one, hadeck shows a short page of its own.
+- **The page for when your servers can't be reached.** Visitors see it instead of HAProxy's own message when no server answers, with status 502, 503 or 504. Errors your servers send themselves are passed on as they are.
+
+Each page is one file of up to 10,000 bytes, because HAProxy sends it from memory. Put styles in the page itself. Images and other files it links to must be kept somewhere else, since the website can't serve them while it's down. The pages are part of the configuration, so they go live when you apply.
+
 ## Two-factor sign-in
 
 Under Settings, "Two-factor sign-in" makes signing in to hadeck also take a code from an authenticator app on your phone. One password otherwise controls every machine, so this is worth turning on.

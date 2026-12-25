@@ -258,10 +258,15 @@ const poolOptions = pool => [
 pages.website = (main, id) => {
   const isNew = id === "new", src = S.state.sites.find(s => s.id === id);
   if (!isNew && !src) { main.replaceChildren(h("p", 0, "That website no longer exists."), h("a", { href: "#/websites" }, "All websites")); return; }
-  const s = isNew ? { name: "", domains: [], groups: [filter.group || S.state.groups[0].id], status: "live", kind: "proxy", tls: "acme", redirectHttps: true, hsts: false, allow: [], users: [], limitRequests: 0, limitSeconds: 0, redirectTo: "", redirectKeep: true, redirectCode: 302, pool: newPool(), paths: [] } : structuredClone(src);
+  const s = isNew ? { name: "", domains: [], groups: [filter.group || S.state.groups[0].id], status: "live", kind: "proxy", tls: "acme", redirectHttps: true, hsts: false, allow: [], users: [], limitRequests: 0, limitSeconds: 0, redirectTo: "", redirectKeep: true, redirectCode: 302, pool: newPool(), paths: [], maintenancePage: "", errorPage: "" } : structuredClone(src);
   if (!s.pool.servers.length) s.pool.servers.push(newServer());
   s.redirectCode ||= 302; s.users ||= []; s.limitRequests ||= 0;
-  const slot = h("div"), dest = h("div.form"), secure = h("div.form"), paths = h("div.form"), protect = h("div.form");
+  const slot = h("div"), dest = h("div.form"), secure = h("div.form"), paths = h("div.form"), protect = h("div.form"), own = h("div.form");
+  const page = (k, label, title, hint) => area(s, k, label, { code: true, rows: "6", placeholder: "<!doctype html>\n<title>" + title + "</title>\n<h1>" + title + "</h1>", hint });
+  const drawOwn = () => own.replaceChildren(...[
+    page("maintenancePage", "Maintenance page", "Back soon", "HTML that visitors see while the status is “Show a maintenance page”. Leave empty for hadeck's own page."),
+    s.kind === "proxy" && page("errorPage", "Page for when your servers can't be reached", "Something went wrong", "HTML that visitors see instead of HAProxy's own message when no server answers, with status 502, 503 or 504. Errors your servers send themselves are passed on as they are. Leave empty for HAProxy's message."),
+    h("p.small.muted", 0, "Each page is one file of up to 10,000 bytes. Put styles in the page itself, and link to images that are kept somewhere else, since this website can't serve them then.")].filter(Boolean));
   let users;
   const drawProtect = () => protect.replaceChildren(h("h2", 0, "Who can visit"), ...(s.kind === "proxy" ? [users = usersEditor(s), limitEditor(s)] : []),
     area(s, "allow", "Only allow these addresses", { placeholder: "192.168.0.0/16", hint: "One address or range per line. Leave empty to allow everyone." }));
@@ -271,7 +276,7 @@ pages.website = (main, id) => {
     serversEditor(p.pool), h("details", 0, h("summary", 0, "More options"), h("div.form", 0, poolOptions(p.pool))))),
     h("div", 0, h("button", { type: "button", onclick: () => { s.paths.push({ path: "", strip: false, pool: newPool() }); drawPaths(); } }, "Send a path elsewhere")));
   const drawDest = () => { dest.replaceChildren(
-    select(s, "kind", "What should it do?", [["proxy", "Send visitors to my servers"], ["redirect", "Redirect to another address"]], { onchange: () => { drawDest(); drawProtect(); } }),
+    select(s, "kind", "What should it do?", [["proxy", "Send visitors to my servers"], ["redirect", "Redirect to another address"]], { onchange: () => { drawDest(); drawProtect(); drawOwn(); } }),
     ...(s.kind === "proxy" ? [serversEditor(s.pool), paths] : [
       input(s, "redirectTo", "Redirect to", { placeholder: "https://example.com", required: true }), check(s, "redirectKeep", "Keep the page address", { hint: "/page goes to https://example.com/page" }),
       select(s, "redirectCode", "Type", [[302, "Temporary (302)"], [301, "Permanent (301)"], [307, "Temporary, keep method (307)"], [308, "Permanent, keep method (308)"]])])); drawPaths(); };
@@ -288,7 +293,7 @@ pages.website = (main, id) => {
     if (body.kind === "redirect") { body.pool = { ...newPool(), servers: [] }; body.paths = []; }
     await api(isNew ? "POST" : "PUT", "sites" + (isNew ? "" : "/" + id), body); await refresh(); toast("Saved. It goes live when you apply."); location.hash = "#/websites";
   }); };
-  drawDest(); drawProtect(); drawTLS();
+  drawDest(); drawProtect(); drawTLS(); drawOwn();
   main.replaceChildren(h("div.head", 0, h("h1", 0, isNew ? "Add website" : src.name), !isNew && h("a.button", { href: "#/traffic/" + id }, "Traffic and requests")), h("form.form", { onsubmit: save },
     h("section.panel.pad", 0,
       area(s, "domains", "Domains", { placeholder: "example.com\nwww.example.com", required: true, hint: "One per line. *.example.com matches every name directly or further below it." }),
@@ -296,6 +301,7 @@ pages.website = (main, id) => {
       S.state.groups.length > 1 && groupsPicker(s),
       select(s, "status", "Status", [["live", "Live"], ["maintenance", "Show a maintenance page"], ["off", "Turned off"]])),
     h("section.panel.pad", 0, dest), h("section.panel.pad", 0, secure), h("section.panel.pad", 0, protect),
+    h("section.panel.pad", 0, h("details", { open: !!(s.maintenancePage || s.errorPage) }, h("summary", 0, "Your own maintenance and error pages"), own)),
     h("section.panel.pad", 0, h("details", 0, h("summary", 0, "More options"), h("div.form", 0, poolOptions(s.pool)))),
     slot, h("div.row", 0, h("button.primary", 0, "Save website"), h("a.button", { href: "#/websites" }, "Cancel"),
       !isNew && h("button.danger", { type: "button", onclick: () => confirmThen("Delete " + src.name + "?", "It stays live until you apply the change.", "Delete website", async () => { await api("DELETE", "sites/" + id); location.hash = "#/websites"; }) }, "Delete website"))));

@@ -96,13 +96,15 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   await api("POST", "/api/sites", site("Blog", ["blog.test", "www.blog.test"], ["main"], { tls: "cert", redirectHttps: true, hsts: true, paths: [{ path: "/api", strip: true, pool: { servers: [srv("helper", 8002)], healthPath: "/health" } }] }));
   await api("POST", "/api/sites", site("Wild", ["*.blog.test"], ["main"], { pool: { servers: [srv("helper", 8003)] } }));
   await api("POST", "/api/sites", site("Both", ["both.test"], ["main", office]));
-  await api("POST", "/api/sites", site("Names", ["names.test"], ["main"], { pool: { servers: [srv("helper", 8001), srv("helper", 8002), srv("hosts-only.lan", 8003)] } }));
+  await api("POST", "/api/sites", site("Names", ["names.test"], ["main"], { errorPage: "<p>unseen", pool: { servers: [srv("helper", 8001), srv("helper", 8002), srv("hosts-only.lan", 8003)] } }));
   const applied = Date.now();
+  const ownPage = '<!doctype html>\r\n<title>Zur\u00fcck "bald"</title>\n<p style=\'x\'>100% $HOME \\n # %[src] \u65e5\u672c</p> ', shown = n => ownPage.replace("\r", "") + n;
   const broken = { "Refused": [srv("helper", 7999)], "Silent": [srv("10.255.255.1", 81)], "Nameless": [srv("nosuch.invalid", 80)], "Plain": [{ ...srv("helper", 8001), tls: true }] };
-  for (const [n, servers] of Object.entries(broken)) await api("POST", "/api/sites", site(n, [n.toLowerCase() + ".test"], ["main"], { pool: { servers } }));
+  for (const [n, servers] of Object.entries(broken)) await api("POST", "/api/sites", site(n, [n.toLowerCase() + ".test"], ["main"], { pool: { servers }, errorPage: ownPage + n }));
   await api("POST", "/api/sites", site("Failing", ["failing.test"], ["main"], { pool: { servers: [srv("helper", 8001)], healthPath: "/fail" } }));
   await api("POST", "/api/sites", site("Moved", ["moved.test"], [office], { kind: "redirect", redirectTo: "https://new.test/", redirectKeep: true, redirectCode: 308 }));
-  await api("POST", "/api/sites", site("Down", ["down.test"], [office], { status: "maintenance" }));
+  await api("POST", "/api/sites", site("Down", ["down.test"], [office], { status: "maintenance", maintenancePage: ownPage + "Down" }));
+  ok(/10000 at most/.test((await api("POST", "/api/sites", site("Long", ["long.test"], [office], { maintenancePage: "x".repeat(10001) }))).error), "a page too long for HAProxy to send is refused");
   await api("POST", "/api/sites", site("Private", ["private.test"], [office], { allow: ["203.0.113.0/24"] }));
   const pw = 'it\'s "$HOME" #1 \\ pässwörd';
   await api("POST", "/api/sites", site("Locked", ["locked.test"], ["main", office], { users: [{ name: "ann", password: pw }, { name: "bob", password: "bobs-password" }] }));
@@ -146,7 +148,14 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   ok((await get(B + 83, "blog.test")).code === 404, "a website is absent from locations it isn't assigned to");
   r = await get(B + 83, "moved.test", "/a?b=c");
   ok(r.code === 308 && r.h.location === "https://new.test/a?b=c", "redirect website keeps the path", r.h);
-  ok((await get(B + 83, "down.test")).code === 503, "maintenance page");
+  r = await get(B + 83, "down.test");
+  ok(r.code === 503 && r.b === shown("Down") && r.h["content-type"] === "text/html; charset=utf-8" && r.h["retry-after"] === "300", "maintenance shows the website's own page", r);
+  for (const [n, p] of [["a1", B + 81], ["a2", B + 82]]) {
+    r = await get(p, "refused.test");
+    ok(r.code === 503 && r.b === shown("Refused") && r.h["cache-control"] === "no-store", n + " shows the website's own page when its server can't be reached", r);
+  }
+  r = await get(B + 81, "names.test", "/fail");
+  ok(r.code === 500 && r.j?.url === "/fail", "an error a server sends itself is passed on", r);
   ok((await get(B + 83, "private.test")).code === 403, "address allowlist");
   const tcp = (n, port) => spawnSync("docker", ["exec", NET + "-ctl", "curl", "-s", "-m", "5", `http://${n}:${port}/`], { env, encoding: "utf8" });
   for (const n of ["a1", "a2", "b1"]) {

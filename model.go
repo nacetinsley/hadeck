@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // State is everything the user edits. It is the draft; what each location is
@@ -64,6 +65,10 @@ type Site struct {
 
 	Pool  Pool   `json:"pool"`
 	Paths []Path `json:"paths"`
+
+	// The person's own HTML. Empty: hadeck's page, and HAProxy's.
+	MaintenancePage string `json:"maintenancePage"`
+	ErrorPage       string `json:"errorPage"` // when no server gives an answer
 }
 
 // User may open a password-protected website. Password only ever arrives from
@@ -383,8 +388,15 @@ func (s *Site) normalize() error {
 	if err := checkNets(s.Allow, "Allowed addresses"); err != nil {
 		return err
 	}
+	if err := cleanPage(&s.MaintenancePage, "the maintenance page"); err != nil {
+		return err
+	}
+	if err := cleanPage(&s.ErrorPage, "the error page"); err != nil {
+		return err
+	}
 	switch s.Kind {
 	case "redirect":
+		s.ErrorPage = "" // it has no servers that could fail
 		s.RedirectTo = strings.TrimSpace(s.RedirectTo)
 		u, err := url.Parse(s.RedirectTo)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
@@ -429,6 +441,23 @@ func (s *Site) normalize() error {
 	default:
 		return fmt.Errorf("site type %q is not valid", s.Kind)
 	}
+	return nil
+}
+
+// maxPage is the most a page of the person's own can hold, in bytes. HAProxy
+// answers from one buffer of 16 kB, headers included, and quietly sends an
+// empty page when one doesn't fit.
+const maxPage = 10000
+
+func cleanPage(page *string, what string) error {
+	p := strings.TrimSpace(strings.ReplaceAll(*page, "\r\n", "\n"))
+	if !utf8.ValidString(p) || hasControl(p, true) {
+		return fmt.Errorf("%s must be HTML as plain text, without control characters", what)
+	}
+	if len(p) > maxPage {
+		return fmt.Errorf("%s is %d bytes, and can be %d at most; link to large images and styles instead of including them", what, len(p), maxPage)
+	}
+	*page = p
 	return nil
 }
 

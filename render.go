@@ -241,7 +241,11 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 			w("    http-response set-header Strict-Transport-Security \"max-age=31536000\" if %s { ssl_fc }", on)
 		}
 		if site.Status == "maintenance" {
-			w("    http-request return status 503 content-type text/html string \"<!doctype html><meta name=viewport content='width=device-width'><title>Down for maintenance</title><body style='font:18px system-ui;max-width:32em;margin:20vh auto;padding:0 1em'><h1>Down for maintenance</h1><p>This site will be back soon.</p>\" hdr Retry-After 300 hdr Cache-Control no-store if %s%s", on, notAcme)
+			page, kind := standardPage, "text/html"
+			if site.MaintenancePage != "" {
+				page, kind = pageString(site.MaintenancePage), htmlType
+			}
+			w("    http-request return status 503 content-type %s string %s hdr Retry-After 300 hdr Cache-Control no-store if %s%s", kind, page, on, notAcme)
 			continue
 		}
 		if site.Kind == "redirect" {
@@ -317,9 +321,12 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 }
 
 const (
-	header      = marker + " Edits made here are replaced the next time you apply changes.\n\n"
-	idPrefix    = "    description hadeck-"
-	captureSite = "    http-request capture var(txn.site) len 40"
+	// What visitors see during maintenance unless the website has a page of its own.
+	standardPage = "\"<!doctype html><meta name=viewport content='width=device-width'><title>Down for maintenance</title><body style='font:18px system-ui;max-width:32em;margin:20vh auto;padding:0 1em'><h1>Down for maintenance</h1><p>This site will be back soon.</p>\""
+	htmlType     = "\"text/html; charset=utf-8\""
+	header       = marker + " Edits made here are replaced the next time you apply changes.\n\n"
+	idPrefix     = "    description hadeck-"
+	captureSite  = "    http-request capture var(txn.site) len 40"
 )
 
 // idOf returns the ID embedded in a generated config, or "" if there is none.
@@ -334,6 +341,26 @@ func intact(cfg, certPrint string) bool {
 	id := idOf(cfg)
 	body, ok := strings.CutPrefix(cfg, header)
 	return ok && id != "" && configID(strings.Replace(body, idPrefix+id+"\n", "", 1), certPrint) == id
+}
+
+// pageString writes a page of the person's own as one string in HAProxy's
+// config, so no machine needs a file for it. Inside double quotes HAProxy
+// gives a meaning to the quote, the backslash and the dollar sign only.
+func pageString(page string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(page); i++ {
+		switch c := page[i]; {
+		case c == '\n':
+			b.WriteString(`\n`)
+		case c < 32 || c == 127 || c == '"' || c == '\\' || c == '$':
+			fmt.Fprintf(&b, `\x%02x`, c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 func configID(body, certPrint string) string {
@@ -367,6 +394,12 @@ func renderPool(w func(string, ...any), env RenderEnv, name string, site Site, p
 	}
 	if p.Sticky {
 		w("    cookie HADECK insert indirect nocache httponly")
+	}
+	if site.ErrorPage != "" {
+		// Only what HAProxy answers by itself. A server's own errors pass through.
+		for _, code := range []int{502, 503, 504} {
+			w("    http-error status %d content-type %s string %s hdr Cache-Control no-store", code, htmlType, pageString(site.ErrorPage))
+		}
 	}
 	writeCustom(w, p)
 	w("    default-server check inter 5s fall 3 rise 2")
