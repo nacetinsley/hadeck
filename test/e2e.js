@@ -92,6 +92,7 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   process.exit(fails ? 1 : 0);
 
   async function core() {
+  const headerValue = 'it\'s "100%" $HOME %[src] \\ # x';
   // ---- first apply
   await api("POST", "/api/sites", site("Blog", ["blog.test", "www.blog.test"], ["main"], { tls: "cert", redirectHttps: true, hsts: true, paths: [{ path: "/api", strip: true, pool: { servers: [srv("helper", 8002)], healthPath: "/health" } }] }));
   await api("POST", "/api/sites", site("Wild", ["*.blog.test"], ["main"], { pool: { servers: [srv("helper", 8003)] } }));
@@ -100,7 +101,6 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   await api("POST", "/api/sites", site("Names", ["names.test"], ["main"], { errorPage: "<p>unseen", pool: { servers: [srv("helper", 8001), srv("helper", 8002), srv("hosts-only.lan", 8003)] } }));
   const applied = Date.now();
   const ownPage = '<!doctype html>\r\n<title>Zur\u00fcck "bald"</title>\n<p style=\'x\'>100% $HOME \\n # %[src] \u65e5\u672c</p> ', shown = n => ownPage.replaceAll("\r", "") + n;
-  const headerValue = 'it\'s "100%" $HOME %[src] \\ # x';
   const broken = { "Refused": [srv("helper", 7999)], "Silent": [srv("10.255.255.1", 81)], "Nameless": [srv("nosuch.invalid", 80)], "Plain": [{ ...srv("helper", 8001), tls: true }] };
   for (const [n, servers] of Object.entries(broken)) await api("POST", "/api/sites", site(n, [n.toLowerCase() + ".test"], ["main"], { pool: { servers }, errorPage: ownPage + n }));
   await api("POST", "/api/sites", site("Failing", ["failing.test"], ["main"], { pool: { servers: [srv("helper", 8001)], healthPath: "/fail" } }));
