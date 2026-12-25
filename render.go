@@ -68,6 +68,7 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 	if s.SharedAddress != "" {
 		b.WriteString(shareLine(s.SharedAddress, s.HTTPPort) + "\n")
 	}
+	b.WriteString(watchLines(watches(st, groupID)))
 	if env.LogTarget != "" {
 		w("    log %s", env.LogTarget)
 	}

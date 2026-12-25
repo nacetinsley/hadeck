@@ -47,6 +47,8 @@ type link struct {
 
 	updating  bool
 	updFailed string
+
+	secretsTried time.Time
 }
 
 type pending struct {
@@ -519,6 +521,18 @@ func (r *Rollout) set(id, state string) {
 
 const tooOldToShare = "this machine runs an older hadeck that can't share an address; update it on the Updates page"
 
+// tooOld says why a machine's hadeck can't do what its location now asks of
+// it. It would accept the configuration and ignore that part.
+func tooOld(ap *Applied, group string, rep *Report) string {
+	switch {
+	case ap.State.group(group).SharedAddress != "" && rep.Share == nil:
+		return tooOldToShare
+	case rep.Failover == nil && len(watches(ap.State, group)) > 0:
+		return tooOldToWatch
+	}
+	return ""
+}
+
 type target struct {
 	id, name string
 	bundle   Bundle
@@ -767,11 +781,10 @@ func (h *Hub) behind(group string, ap *Applied) []target {
 			continue // needs the user's decision
 		}
 		b := bundleFor(ap, group, l.report.Env)
-		// An older agent would accept the configuration and ignore the address.
-		if g := ap.State.group(group); g.SharedAddress != "" && l.report.Share == nil {
-			l.failed, l.failMsg, l.failOut = b.ID, tooOldToShare, ""
+		if old := tooOld(ap, group, l.report); old != "" {
+			l.failed, l.failMsg, l.failOut = b.ID, old, ""
 			continue
-		} else if l.failMsg == tooOldToShare {
+		} else if l.failMsg == tooOldToShare || l.failMsg == tooOldToWatch {
 			l.failed, l.failMsg = "", ""
 		}
 		if l.report.Running != b.ID && l.failed != b.ID {
@@ -808,8 +821,8 @@ func (h *Hub) retry(id string, takeover bool) error {
 	h.mu.Lock()
 	rep := h.link(id).report
 	h.mu.Unlock()
-	if ap.State.group(group).SharedAddress != "" && rep.Share == nil {
-		return bad("%s: %s", m.Name, tooOldToShare)
+	if old := tooOld(ap, group, rep); old != "" {
+		return bad("%s: %s", m.Name, old)
 	}
 	b := bundleFor(ap, group, rep.Env)
 	res, err := h.do(id, Job{Kind: "apply", Bundle: b, Takeover: takeover}, jobTime)
@@ -827,6 +840,7 @@ func (h *Hub) retry(id string, takeover bool) error {
 func (h *Hub) loop() {
 	for {
 		h.reconcile()
+		h.shareSecrets()
 		time.Sleep(3 * time.Second)
 	}
 }
@@ -1083,6 +1097,9 @@ func describe(ap *Applied, st State, g Group) []string {
 	}
 	for _, s := range oldSvc {
 		out = append(out, "Removes service "+s.Name)
+	}
+	if ap != nil && len(out) == 0 && watchLines(watches(ap.State, g.ID)) != watchLines(watches(st, g.ID)) {
+		out = append(out, "Changes what this location watches for failover")
 	}
 	slices.Sort(out)
 	return out
