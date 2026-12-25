@@ -120,6 +120,9 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   ok(/already used by Echo/.test((await svc("Dup", 5000)).error) && /used by the websites/.test((await svc("Web", 443)).error), "a port can't be used twice");
   // On an IPv6 socket HAProxy sees IPv4 visitors as IPv6 ones.
   await api("PUT", "/api/groups/" + office, { ...(await state()).state.groups.find(g => g.id === office), ipv6: true, http3: true });
+  const placed = (port, group) => ({ ...srv("helper", port), group });
+  ok((await api("POST", "/api/sites", site("Split", ["split.test"], ["main", office], { pool: { servers: [placed(8001, "main"), placed(8002, office)] } })))._ === 200, "each location can have a server of its own");
+  ok(/no server to use/.test((await api("POST", "/api/sites", site("Bare", ["bare.test"], ["main", office], { pool: { servers: [placed(8001, "main")] } }))).error), "a location without a server is refused");
   ok((await api("POST", "/api/sites", site("Dup", ["both.test"], [office])))._ === 400, "duplicate domain at one location refused");
   // A certificate authority for visitors, one visitor of it, and a stranger with a certificate of their own making.
   const ssl = (...a) => d("exec", NET + "-ctl", "openssl", ...a), ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"], pemOf = f => d("exec", NET + "-ctl", "cat", "/tmp/" + f) + "\n";
@@ -162,6 +165,7 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
     ok(r.j?.name === "three", n + " matches the wildcard", r.j);
   }
   ok((await get(B + 83, "both.test")).j?.name === "one", "website at two locations works at the second");
+  ok((await get(B + 81, "split.test")).j?.name === "one" && (await get(B + 83, "split.test")).j?.name === "two", "each location sends visitors to its own server");
   ok((await get(B + 83, "blog.test")).code === 404, "a website is absent from locations it isn't assigned to");
   r = await get(B + 83, "moved.test", "/a?b=c");
   ok(r.code === 308 && r.h.location === "https://new.test/a?b=c", "redirect website keeps the path", r.h);
@@ -296,6 +300,7 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   r = await apply(["main"]);
   ok(r.error === "" && r.machines.find(m => m.id === id.a2).state === "offline", "apply goes ahead with one machine offline", r);
   ok(!!await mailed("alert about a machine", /a2 at \S+.* isn't connected/), "an email says that a machine went offline");
+  ok((await state()).health.late.find(h => h.machine === "a2")?.status === "unknown", "a server isn't called down because a machine is offline");
   d("start", NET + "-a2");
   ok(!!await until("catch-up", async () => (await get(B + 82, "late.test")).j?.name === "two"), "the machine catches up when it returns");
 
@@ -303,6 +308,9 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   await sleep(Math.max(0, 45000 - (Date.now() - applied)));
   s = await state();
   ok(s.health.names.filter(h => h.machine === "a1").every(h => h.status === "up"), "servers sharing a name, or named only in /etc/hosts, stay up", s.health.names);
+
+  s = await until("own servers", async () => { const s = await state(); return s.health.split?.length === 3 && s.health.split.every(h => h.status === "up") && s; }) || s;
+  ok(s.health.split.every(h => h.own && h.server === (h.machine === "b1" ? "helper:8002" : "helper:8001")), "each machine answers only for the servers at its location", s.health.split);
 
   s = await until("service health", async () => { const s = await state(); return s.health["tcp/echo"].length === 3 && s.health["tcp/echo"].every(h => h.status === "up") && s.health["tcp/dead"].every(h => h.status === "down" && h.detail === "connection refused") && s; });
   ok(!!s, "service health reaches the controller");

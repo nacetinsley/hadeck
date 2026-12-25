@@ -119,7 +119,13 @@ type Server struct {
 	Weight    int    `json:"weight"`
 	Backup    bool   `json:"backup"`
 	Disabled  bool   `json:"disabled"`
+	// Group is the only location that uses and checks this server. Empty: every
+	// location of the website or service does. Left out of the JSON then, so that
+	// a website saved before this existed doesn't look changed.
+	Group string `json:"group,omitempty"`
 }
+
+func (s Server) at(group string) bool { return s.Group == "" || s.Group == group }
 
 const letsEncrypt = "https://acme-v02.api.letsencrypt.org/directory"
 
@@ -306,6 +312,17 @@ func (st *State) normalize() error {
 				owner[g+" "+d] = site.label()
 			}
 		}
+		if site.Kind != "proxy" {
+			continue
+		}
+		if err := st.checkPlaces(site.Pool, site.Groups); err != nil {
+			return fmt.Errorf("%s: %w", site.label(), err)
+		}
+		for _, p := range site.Paths {
+			if err := st.checkPlaces(p.Pool, site.Groups); err != nil {
+				return fmt.Errorf("%s: path %s: %w", site.label(), p.Path, err)
+			}
+		}
 	}
 	for _, g := range st.Groups {
 		if id, ok := strings.CutPrefix(g.UnknownHost, "site:"); ok &&
@@ -314,6 +331,27 @@ func (st *State) normalize() error {
 		}
 	}
 	return st.normalizeServices()
+}
+
+// checkPlaces makes sure that every server is used somewhere, and that every
+// location has a server to use. It is called once the locations are known to
+// exist.
+func (st *State) checkPlaces(p Pool, groups []string) error {
+	for _, s := range p.Servers {
+		if s.Group != "" && !slices.Contains(groups, s.Group) {
+			name := s.Group
+			if g := st.group(s.Group); g != nil {
+				name = g.Name
+			}
+			return fmt.Errorf("server %s is set to be used only at %s, which isn't one of the locations chosen", s.Address, name)
+		}
+	}
+	for _, id := range groups {
+		if !slices.ContainsFunc(p.Servers, func(s Server) bool { return s.at(id) }) {
+			return fmt.Errorf("%s has no server to use; add one for it, or take that location off", st.group(id).Name)
+		}
+	}
+	return nil
 }
 
 func (g *Group) normalize() error {
@@ -680,9 +718,9 @@ func followsDNS(address string, env RenderEnv) bool {
 	return err != nil && (strings.Contains(address, ".") || env.ShortDNS)
 }
 
-func (p *Pool) usesDNS(env RenderEnv) bool {
+func (p *Pool) usesDNS(env RenderEnv, group string) bool {
 	for _, s := range p.Servers {
-		if followsDNS(s.Address, env) {
+		if s.at(group) && followsDNS(s.Address, env) {
 			return true
 		}
 	}

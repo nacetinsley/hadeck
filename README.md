@@ -113,6 +113,17 @@ The Services page passes a TCP port on to your servers, for things that aren't w
 
 UDP and ranges of ports aren't supported.
 
+## Servers at different locations
+
+Private addresses such as `192.168.1.20` only work at the location they belong to. On the page of a website or service that is set up at several locations, "Used by" next to each server says which location uses it.
+
+- **Only one location:** that location's machines send visitors to the server and check it. The other locations leave it out completely.
+- **Every location:** all of them use and check it, so each must be able to reach it, for example through Tailscale. This is the setting for servers added before there was a choice.
+
+A server is down when the machines that use it are connected to hadeck but can't reach it. If they aren't connected themselves, its status is unknown. Email alerts follow the same rule. Every location needs at least one server it can use.
+
+Before you go back to hadeck 0.7.0 or older, remember that it ignores this setting, and uses every server at every location after the next apply.
+
 ## Shared address
 
 Two or more machines at one location can share an extra IP address. One of them has it, and another takes it over within seconds if that machine stops, or if HAProxy on it does. Visitors only need to know the shared address.

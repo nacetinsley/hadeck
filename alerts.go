@@ -569,7 +569,7 @@ func (h *Hub) sights(now time.Time) ([]sight, error) {
 		add(s)
 	}
 
-	for _, e := range h.servers(true) {
+	for _, e := range h.servers() {
 		if e.Status == "off" {
 			continue
 		}
