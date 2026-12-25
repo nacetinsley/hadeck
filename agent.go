@@ -30,6 +30,8 @@ type Bundle struct {
 	ID    string            `json:"id"`
 	Cfg   string            `json:"cfg"`
 	Certs map[string]string `json:"certs"`
+	// PEM of the authorities that sign client certificates, when the config asks for them.
+	ClientCA string `json:"clientCa,omitempty"`
 }
 
 type Job struct {
@@ -448,10 +450,25 @@ func (a *Agent) diskState() (string, string) {
 	if !strings.HasPrefix(cur, marker) {
 		return "foreign", cur
 	}
-	if !intact(cur, certPrint(a.readCerts())) {
+	if !intact(cur, certPrint(a.readCerts())) || !a.caIntact(cur) {
 		return "modified", cur
 	}
 	return "ours", cur
+}
+
+// caIntact reports whether the client certificate authorities a config names
+// are in place as they were sent.
+func (a *Agent) caIntact(cfg string) bool {
+	return a.caMatches(cfg, readCA(a.path("client-ca")))
+}
+
+// caMatches reports whether ca is what a config trusts, going by the file it names.
+func (a *Agent) caMatches(cfg, ca string) bool {
+	_, rest, found := strings.Cut(cfg, a.path("client-ca")+"/")
+	if !found {
+		return true
+	}
+	return ca != "" && strings.HasPrefix(rest, caFile(ca))
 }
 
 func (a *Agent) do(j Job) Result {
@@ -532,9 +549,14 @@ func (a *Agent) check(b Bundle) (string, error) {
 	if err == nil {
 		err = writeCerts(certs, b.Certs)
 	}
+	if err == nil {
+		err = writeCA(filepath.Join(dir, "client-ca"), b.ClientCA)
+	}
 	file := filepath.Join(dir, "haproxy.cfg")
 	if err == nil {
-		err = writeFile(file, []byte(strings.ReplaceAll(b.Cfg, a.path("certs"), certs)), 0o600)
+		cfg := strings.ReplaceAll(b.Cfg, a.path("certs"), certs)
+		cfg = strings.ReplaceAll(cfg, a.path("client-ca")+"/", filepath.Join(dir, "client-ca")+"/")
+		err = writeFile(file, []byte(cfg), 0o600)
 	}
 	if err != nil {
 		return err.Error(), err
@@ -548,10 +570,11 @@ type snapshot struct {
 	Exists bool              `json:"exists"`
 	Cfg    string            `json:"cfg"`
 	Certs  map[string]string `json:"certs"`
+	CA     string            `json:"ca,omitempty"` // client certificate authorities
 }
 
 func (a *Agent) apply(b Bundle, takeover bool) (string, error) {
-	if !strings.HasPrefix(b.Cfg, header) || idOf(b.Cfg) != b.ID || !intact(b.Cfg, certPrint(b.Certs)) {
+	if !strings.HasPrefix(b.Cfg, header) || idOf(b.Cfg) != b.ID || !intact(b.Cfg, certPrint(b.Certs)) || !a.caMatches(b.Cfg, b.ClientCA) {
 		return "", errors.New("the configuration arrived damaged")
 	}
 	if _, err := a.share.plan(b.Cfg); err != nil {
@@ -570,13 +593,13 @@ func (a *Agent) apply(b Bundle, takeover bool) (string, error) {
 			return "", fmt.Errorf("could not back up the existing configuration: %w", err)
 		}
 	}
-	prev := snapshot{For: b.ID, Exists: kind != "missing", Cfg: old, Certs: a.readCerts()}
+	prev := snapshot{For: b.ID, Exists: kind != "missing", Cfg: old, Certs: a.readCerts(), CA: readCA(a.path("client-ca"))}
 	if kind != "ours" || idOf(old) != b.ID {
 		if err := writeJSON(a.path("previous.json"), prev); err != nil {
 			return "", err
 		}
 	}
-	out, err := a.install(b.Cfg, b.Certs)
+	out, err := a.install(b.Cfg, b.Certs, b.ClientCA)
 	if err == nil {
 		err = a.ctl.confirm(b.ID)
 	}
@@ -589,8 +612,11 @@ func (a *Agent) apply(b Bundle, takeover bool) (string, error) {
 	return out, nil
 }
 
-func (a *Agent) install(cfg string, certs map[string]string) (string, error) {
+func (a *Agent) install(cfg string, certs map[string]string, ca string) (string, error) {
 	if err := writeCerts(a.path("certs"), certs); err != nil {
+		return "", err
+	}
+	if err := writeCA(a.path("client-ca"), ca); err != nil {
 		return "", err
 	}
 	if err := os.MkdirAll(filepath.Dir(a.ctl.Config), 0o755); err != nil {
@@ -617,9 +643,12 @@ func (a *Agent) restore(s snapshot) error {
 		if err := a.share.apply(""); err != nil {
 			return err
 		}
+		if err := writeCA(a.path("client-ca"), s.CA); err != nil {
+			return err
+		}
 		return writeCerts(a.path("certs"), s.Certs)
 	}
-	if _, err := a.install(s.Cfg, s.Certs); err != nil {
+	if _, err := a.install(s.Cfg, s.Certs, s.CA); err != nil {
 		return err
 	}
 	if id := idOf(s.Cfg); id != "" {

@@ -66,7 +66,11 @@ func TestOldAgentsDontGetASharedAddress(t *testing.T) {
 		t.Error("an older agent was sent a shared address it ignores")
 	}
 	h.link("m").report = &Report{Disk: "missing", Share: &ShareStatus{}}
-	if len(h.behind("main", ap)) != 1 {
+	if len(h.behind("main", ap)) != 0 || h.link("m").failMsg != tooOldForClientCerts {
+		t.Error("an older agent was sent websites that need client certificates, which it can't check")
+	}
+	h.link("m").report = &Report{Disk: "missing", Share: &ShareStatus{}, Env: RenderEnv{ClientCADir: "/x"}}
+	if b := h.behind("main", ap); len(b) != 1 || b[0].bundle.ClientCA != st.Groups[0].ClientCAs || !strings.Contains(b[0].bundle.Cfg, "ca-file '/x/"+caFile(b[0].bundle.ClientCA)+"' verify optional") {
 		t.Error("not caught up after its update")
 	}
 }

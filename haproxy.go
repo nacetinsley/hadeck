@@ -310,7 +310,8 @@ func freebsdCAs() string {
 
 // env describes this machine to the controller, which renders config for it.
 func (c *Control) env(certDir, acmeAddr string) RenderEnv {
-	e := RenderEnv{CertDir: certDir, DefaultCert: filepath.Join(certDir, "_default.pem"), Socket: c.Socket, AcmeAddr: acmeAddr}
+	e := RenderEnv{CertDir: certDir, DefaultCert: filepath.Join(certDir, "_default.pem"), Socket: c.Socket, AcmeAddr: acmeAddr,
+		ClientCADir: filepath.Join(filepath.Dir(certDir), "client-ca")}
 	if b, err := os.ReadFile("/etc/resolv.conf"); err == nil {
 		e.ShortDNS = strings.Contains(string(b), "nameserver 127.0.0.11\n")
 	}

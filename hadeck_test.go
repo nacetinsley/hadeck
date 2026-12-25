@@ -5,13 +5,20 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -35,6 +42,7 @@ func fullState() State {
 	st := defaultState()
 	st.Groups[0].TrustedProxies = []string{"10.0.0.0/8", "fd00::1"}
 	st.Groups[0].UnknownHost = "site:blog"
+	st.Groups[0].ClientCAs = newAuthority(nil, "Clients").pem
 	st.Groups[0].ExtraSections = "listen mysql\n    mode tcp\n    bind 127.0.0.1:33060\n    server a 127.0.0.1:3306"
 	st.Sites = []Site{
 		{ID: "blog", Name: "Bob's \"blog\" # {x}", Domains: []string{"Blog.Example.com.", "www.example.com"}, TLS: "acme", RedirectHTTPS: true, HSTS: true,
@@ -42,7 +50,7 @@ func fullState() State {
 			Pool:    Pool{Servers: []Server{srv("127.0.0.1", 8001), {Address: "::1", Port: 8002, Backup: true, Weight: 5}}, HealthPath: "/health?x=1&y=2", Sticky: true},
 			Paths: []Path{{Path: "/api/", Strip: true, Pool: Pool{Servers: []Server{{Address: "localhost", Port: 9443, TLS: true, TLSVerify: true}}}},
 				{Path: "/api/v2.0", Pool: Pool{Servers: []Server{{Address: "10.1.1.1", Port: 443, TLS: true, Disabled: true}}, HostHeader: "in.example.com:8443", CustomLines: "http-request set-header X-A b"}}}},
-		{ID: "wild", Name: "Wild", Domains: []string{"*.example.com"}, TLS: "cert", ErrorPage: trickyPage, Allow: []string{"192.168.0.0/16", "::1"}, Users: []User{{Name: "a.b@c", Password: "it's \"$HOME\" #1"}}, LimitRequests: 50, LimitSeconds: 10, Pool: Pool{Servers: []Server{srv("127.0.0.1", 8003)}, Balance: "leastconn"}},
+		{ID: "wild", Name: "Wild", Domains: []string{"*.example.com"}, TLS: "cert", ClientCert: true, ErrorPage: trickyPage, Allow: []string{"192.168.0.0/16", "::1"}, Users: []User{{Name: "a.b@c", Password: "it's \"$HOME\" #1"}}, LimitRequests: 50, LimitSeconds: 10, Pool: Pool{Servers: []Server{srv("127.0.0.1", 8003)}, Balance: "leastconn"}},
 		{ID: "old", Name: "Old", Domains: []string{"old.example.org"}, Kind: "redirect", RedirectTo: "https://blog.example.com/x?a=1", RedirectCode: 301},
 		{ID: "keep", Name: "Keep", Domains: []string{"keep.example.org"}, Kind: "redirect", RedirectTo: "https://blog.example.com/", RedirectKeep: true},
 		{ID: "down", Name: "Down", Domains: []string{"down.example.org"}, Status: "maintenance", MaintenancePage: trickyPage, Pool: Pool{Servers: []Server{srv("127.0.0.1", 1)}}},
@@ -176,7 +184,19 @@ func TestRejectsBadInput(t *testing.T) {
 		"header where": func(s *State) {
 			s.Sites[0].Headers = []Header{{On: "frontend", Action: "set", Name: "X-A", Value: "x"}}
 		},
-		"header action": func(s *State) { s.Sites[0].Headers = []Header{{On: "request", Action: "add", Name: "X-A", Value: "x"}} },
+		"header action":     func(s *State) { s.Sites[0].Headers = []Header{{On: "request", Action: "add", Name: "X-A", Value: "x"}} },
+		"client cert plain": func(s *State) { s.Sites[1].TLS = "off" },
+		"client cert no ca": func(s *State) { s.Groups[0].ClientCAs = " " },
+		"ca with key": func(s *State) {
+			b, _ := selfSigned([]string{"x"}, 1)
+			s.Groups[0].ClientCAs = string(b)
+		},
+		"ca is a visitor": func(s *State) {
+			c := newAuthority(nil, "CA").issue(nil, "ann", 1)
+			s.Groups[0].ClientCAs = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Certificate[0]}))
+		},
+		"ca garbage":    func(s *State) { s.Groups[0].ClientCAs = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----" },
+		"ca not pem":    func(s *State) { s.Groups[0].ClientCAs = "my authority" },
 		"page control":  func(s *State) { s.Sites[0].MaintenancePage = "<p>a\x00b" },
 		"page not text": func(s *State) { s.Sites[0].ErrorPage = "<p>\xff\xfe" },
 		"page too long": func(s *State) { s.Sites[0].ErrorPage = strings.Repeat("x", maxPage+1) },
@@ -203,9 +223,9 @@ func freePort(t *testing.T) *net.TCPAddr {
 	return l.Addr().(*net.TCPAddr)
 }
 
-// serve runs a real HAProxy with cfg until the test ends, and returns a way to
-// ask it for a page as a visitor would.
-func serve(t *testing.T, cfg string, addr *net.TCPAddr, headers map[string]string) func(host, path string) (*http.Response, string) {
+// startHAProxy runs a real HAProxy with cfg until the test ends, and returns
+// what it prints.
+func startHAProxy(t *testing.T, cfg string) *bytes.Buffer {
 	bin := findHAProxy()
 	if bin == "" {
 		t.Skip("haproxy not installed")
@@ -221,6 +241,12 @@ func serve(t *testing.T, cfg string, addr *net.TCPAddr, headers map[string]strin
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	return out
+}
+
+// serve does that, and returns a way to ask it for a page as a visitor would.
+func serve(t *testing.T, cfg string, addr *net.TCPAddr, headers map[string]string) func(host, path string) (*http.Response, string) {
+	out := startHAProxy(t, cfg)
 	return func(host, path string) (*http.Response, string) {
 		t.Helper()
 		req, _ := http.NewRequest("GET", "http://"+addr.String()+path, nil)
@@ -349,6 +375,169 @@ func TestHeaders(t *testing.T) {
 		t.Errorf("another website: the server got %q, the visitor %q", got, res.Header)
 	}
 }
+
+// authority makes a certificate authority for client certificates, and issue
+// signs one with it that is valid for the given number of days from today, or
+// was until that many days ago.
+type authority struct {
+	cert *x509.Certificate
+	key  *ecdsa.PrivateKey
+	pem  string
+}
+
+func newAuthority(t *testing.T, name string) authority {
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := x509.ParseCertificate(der)
+	return authority{c, key, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))}
+}
+
+func (a authority) issue(t *testing.T, name string, days int) *tls.Certificate {
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: name}, NotBefore: time.Now().AddDate(0, 0, -30), NotAfter: time.Now().AddDate(0, 0, days),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, a.cert, key.Public(), a.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+}
+
+// Only visitors with a certificate from the location's authorities get into a
+// website that asks for one, however they connect, and the other websites on
+// the same port stay open to everyone.
+func TestClientCertificates(t *testing.T) {
+	back := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "in") }))
+	defer back.Close()
+	ours, second, theirs := newAuthority(t, "Ours"), newAuthority(t, "Second"), newAuthority(t, "Theirs")
+	dir := t.TempDir()
+	env := RenderEnv{CertDir: filepath.Join(dir, "certs"), DefaultCert: filepath.Join(dir, "certs", "_default.pem"), ClientCADir: filepath.Join(dir, "client-ca")}
+	os.MkdirAll(env.CertDir, 0o700)
+	if err := ensureSelfSigned(env.DefaultCert, []string{"secret.test", "open.test"}); err != nil {
+		t.Fatal(err)
+	}
+	web, webs := freePort(t), freePort(t)
+	st := defaultState()
+	st.Groups[0].HTTPPort, st.Groups[0].HTTPSPort = web.Port, webs.Port
+	st.Groups[0].ClientCAs = "\n" + ours.pem + "junk between\n" + second.pem + ours.pem
+	pool := Pool{Servers: []Server{srv("127.0.0.1", back.Listener.Addr().(*net.TCPAddr).Port)}}
+	st.Sites = []Site{
+		{ID: "secret", Name: "Secret", Groups: []string{"main"}, Domains: []string{"secret.test"}, TLS: "cert", ClientCert: true, Pool: pool},
+		{ID: "open", Name: "Open", Groups: []string{"main"}, Domains: []string{"open.test"}, TLS: "cert", Pool: pool},
+	}
+	if err := st.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	ca := clientCAFor(st, "main")
+	if ca != ours.pem+second.pem {
+		t.Fatalf("the authorities weren't tidied:\n%s", ca)
+	}
+	if err := writeCA(env.ClientCADir, ca); err != nil {
+		t.Fatal(err)
+	}
+	cfg := render(st, "main", "", env)
+	out := startHAProxy(t, cfg)
+
+	// visitor is one browser: it keeps its TLS sessions, and opens a new
+	// connection for every request so that later ones resume the first.
+	visitor := func(cert *tls.Certificate, max uint16) func(sni, host string) (int, string, bool) {
+		conf := &tls.Config{InsecureSkipVerify: true, MaxVersion: max, ClientSessionCache: tls.NewLRUClientSessionCache(8),
+			GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+				if cert == nil {
+					return &tls.Certificate{}, nil
+				}
+				return cert, nil
+			}}
+		return func(sni, host string) (int, string, bool) {
+			t.Helper()
+			c := conf.Clone()
+			c.ServerName = sni
+			// One session for every name, as a browser may do when one certificate covers them.
+			c.ClientSessionCache = sameSession{conf.ClientSessionCache}
+			cl := &http.Client{Transport: &http.Transport{TLSClientConfig: c, DisableKeepAlives: true}}
+			req, _ := http.NewRequest("GET", "https://"+webs.String()+"/", nil)
+			req.Host = host
+			var res *http.Response
+			var err error
+			for i := 0; i < 50; i++ {
+				if res, err = cl.Do(req); err == nil {
+					break
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			if err != nil {
+				t.Fatalf("%v\n%s\n%s", err, out, cfg)
+			}
+			defer res.Body.Close()
+			b, _ := io.ReadAll(res.Body)
+			return res.StatusCode, string(b), res.TLS.DidResume
+		}
+	}
+	const needs, refused = "This website needs a client certificate.", "Your client certificate was not accepted."
+	resumed := false
+	for _, c := range []struct {
+		who  string
+		cert *tls.Certificate
+		want string
+	}{
+		{"nobody", nil, needs},
+		{"ours", ours.issue(t, "ann", 1), "in"},
+		{"the second authority's", second.issue(t, "bob", 1), "in"},
+		{"expired", ours.issue(t, "old", -1), refused},
+		{"another authority's", theirs.issue(t, "eve", 1), refused},
+	} {
+		// The same answer three ways: on a first connection, on one that
+		// resumes it, and on one that resumes a visit to the open website.
+		for _, first := range []string{"secret.test", "open.test", "secret.test TLS 1.2", "open.test TLS 1.2"} {
+			get := visitor(c.cert, 0)
+			if name, old := strings.CutSuffix(first, " TLS 1.2"); old {
+				first, get = name, visitor(c.cert, tls.VersionTLS12)
+			}
+			if code, body, _ := get(first, first); first == "open.test" && (code != 200 || body != "in") {
+				t.Errorf("%s at the open website: %d %q", c.who, code, body)
+			}
+			for i := 0; i < 2; i++ {
+				code, body, again := get("secret.test", "secret.test")
+				resumed = resumed || again
+				if (code == 200) != (c.want == "in") || !strings.HasPrefix(body, c.want) {
+					t.Errorf("%s, after %s, visit %d, resumed %v: %d %q", c.who, first, i+1, again, code, body)
+				}
+			}
+			// Naming the open website to TLS and the secret one to HTTP gets no further.
+			if code, body, _ := get("open.test", "secret.test"); (code == 200) != (c.want == "in") {
+				t.Errorf("%s, connected as open.test: %d %q", c.who, code, body)
+			}
+		}
+	}
+	if !resumed {
+		t.Error("no connection was resumed, so that wasn't tested")
+	}
+	req, _ := http.NewRequest("GET", "http://"+web.String()+"/", nil)
+	req.Host = "secret.test"
+	res, err := http.DefaultClient.Do(req)
+	if err != nil || res.StatusCode != 403 {
+		t.Errorf("without HTTPS: %v %v", res, err)
+	}
+
+	// Without a website that asks, nothing changes for the machines.
+	st.Sites[0].ClientCert = false
+	if plain := render(st, "main", "", env); strings.Contains(plain, "ca-file") || strings.Contains(plain, "ssl_c_") || clientCAFor(st, "main") != "" {
+		t.Errorf("client certificates are asked for though no website needs them:\n%s", plain)
+	}
+}
+
+// sameSession keeps one TLS session whatever name the server goes by.
+type sameSession struct{ tls.ClientSessionCache }
+
+func (s sameSession) Get(string) (*tls.ClientSessionState, bool) {
+	return s.ClientSessionCache.Get("x")
+}
+func (s sameSession) Put(_ string, cs *tls.ClientSessionState) { s.ClientSessionCache.Put("x", cs) }
 
 func TestPasswordHash(t *testing.T) {
 	st := fullState()
@@ -521,6 +710,59 @@ func TestTakeoverAndRollback(t *testing.T) {
 	two.Cfg += "#"
 	if _, err := a.apply(two, true); err == nil {
 		t.Error("accepted a damaged bundle")
+	}
+}
+
+// The authorities for client certificates travel with the config that names
+// them, and a machine notices when they are changed behind its back.
+func TestClientAuthoritiesFollowTheConfig(t *testing.T) {
+	a := testAgent(t)
+	without := defaultState()
+	without.Groups[0].ClientCAs = newAuthority(t, "First").pem
+	without.Sites = []Site{{ID: "x", Name: "X", Groups: []string{"main"}, Domains: []string{"x.com"}, TLS: "cert", Pool: Pool{Servers: []Server{srv("127.0.0.1", 1)}}}}
+	with := without
+	with.Sites = []Site{without.Sites[0]}
+	with.Sites[0].ClientCert = true
+	other := with
+	other.Groups = []Group{with.Groups[0]}
+	other.Groups[0].ClientCAs += newAuthority(t, "Second").pem
+	for _, st := range []*State{&without, &with, &other} {
+		if err := st.normalize(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plain, first, second := a.bundle(without, nil), a.bundle(with, nil), a.bundle(other, nil)
+	if plain.ClientCA != "" || first.ClientCA == "" || first.ID == second.ID || first.ID == plain.ID {
+		t.Fatal("the config doesn't follow the authorities", plain.ClientCA != "", first.ID, second.ID)
+	}
+	kept := func() string { return readCA(a.path("client-ca")) }
+	for _, b := range []Bundle{plain, first, second} {
+		if _, err := a.apply(b, false); err != nil {
+			t.Fatal(err)
+		}
+		if k, _ := a.diskState(); k != "ours" || kept() != b.ClientCA {
+			t.Fatal("after applying:", k, kept() == b.ClientCA)
+		}
+	}
+	if err := a.rollback(second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r := a.report(); r.Running != first.ID || r.Disk != "ours" || kept() != first.ClientCA {
+		t.Error("rollback did not restore the first authorities", r.Running, r.Disk)
+	}
+	file := filepath.Join(a.path("client-ca"), caFile(first.ClientCA))
+	os.WriteFile(file, []byte(second.ClientCA), 0o600)
+	if k, _ := a.diskState(); k != "modified" {
+		t.Error("swapped authorities went unnoticed:", k)
+	}
+	os.WriteFile(file, []byte(first.ClientCA), 0o600)
+	swapped := second
+	swapped.ClientCA = first.ClientCA
+	if _, err := a.apply(swapped, false); err == nil {
+		t.Error("accepted a config with other authorities than it names")
+	}
+	if _, err := a.apply(plain, false); err != nil || kept() != "" {
+		t.Error("the authorities stayed after the last website that needs them:", err)
 	}
 }
 
@@ -752,6 +994,7 @@ func TestOldVersionsDontGetNewPasswords(t *testing.T) {
 		for _, st := range []*State{&with, &without} {
 			for i := range st.Sites {
 				if st.Sites[i].ID == "wild" {
+					st.Sites[i].ClientCert = false // has its own test
 					st.Sites[i].Users = []User{{Name: "ann", Hash: hash}}
 					if st == &without {
 						st.Sites[i].Users = nil
@@ -813,6 +1056,71 @@ func TestOldVersionsDontGetNewPasswords(t *testing.T) {
 	version = "0.7.0"
 	if err := install(true, true, current, "0.6.0"); !passed(err) {
 		t.Error("going back to a version that accepts them:", err)
+	}
+}
+
+// A version from before client certificates would serve those websites to
+// anyone, so going back to one is refused while a website asks for them.
+func TestOldVersionsDontOpenWebsites(t *testing.T) {
+	defer func(v string) { version = v }(version)
+	version = "0.7.0"
+	other := "hadeck-linux-amd64"
+	if runtime.GOOS == "linux" {
+		other = "hadeck-freebsd-amd64"
+	}
+	install := func(saved, inService bool, to string) error {
+		t.Helper()
+		store, err := openStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := newHub(store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pick := func(asks bool) State {
+			st := fullState()
+			for i := range st.Sites {
+				st.Sites[i].ClientCert = asks && st.Sites[i].ID == "wild"
+			}
+			if err := st.normalize(); err != nil {
+				t.Fatal(err)
+			}
+			return st
+		}
+		if err := writeJSON(store.path("state.json"), pick(saved)); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.setApplied("main", Applied{State: pick(inService)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.storeRelease(bytes.NewReader(releaseFile(to, other, "x", ""))); err != nil {
+			t.Fatal(err)
+		}
+		_, err = h.installRelease()
+		return err
+	}
+	refused := func(err error) bool {
+		return err != nil && strings.Contains(err.Error(), "client certificate") && strings.Contains(err.Error(), "Wild")
+	}
+	passed := func(err error) bool {
+		return err != nil && strings.Contains(err.Error(), "no program for the controller's system")
+	}
+	if err := install(true, false, "0.6.0"); !refused(err) {
+		t.Error("going back with a website that asks, saved:", err)
+	}
+	if err := install(false, true, "0.6.0"); !refused(err) {
+		t.Error("going back with a website that asks, in service:", err)
+	}
+	if err := install(false, false, "0.6.0"); !passed(err) {
+		t.Error("going back after that was turned off:", err)
+	}
+	if err := install(true, true, "0.7.1"); !passed(err) {
+		t.Error("moving to a newer version:", err)
+	}
+	version = "0.8.0"
+	if err := install(true, true, "0.7.0"); !passed(err) {
+		t.Error("going back to a version that asks too:", err)
 	}
 }
 

@@ -493,7 +493,11 @@ func (h *Hub) sendTokens(groups []string, tokens map[string]string) int {
 
 func bundleFor(a *Applied, group string, env RenderEnv) Bundle {
 	cfg := render(a.State, group, certPrint(a.Certs), env)
-	return Bundle{ID: idOf(cfg), Cfg: cfg, Certs: a.Certs}
+	b := Bundle{ID: idOf(cfg), Cfg: cfg, Certs: a.Certs}
+	if env.ClientCADir != "" {
+		b.ClientCA = clientCAFor(a.State, group)
+	}
+	return b
 }
 
 func (h *Hub) lock(group string) *sync.Mutex {
@@ -519,6 +523,8 @@ func (r *Rollout) set(id, state string) {
 	}
 }
 
+const tooOldForClientCerts = "this machine runs an older hadeck that can't ask for client certificates; update it on the Updates page"
+
 const tooOldToShare = "this machine runs an older hadeck that can't share an address; update it on the Updates page"
 
 // tooOld says why a machine's hadeck can't do what its location now asks of
@@ -529,6 +535,8 @@ func tooOld(ap *Applied, group string, rep *Report) string {
 		return tooOldToShare
 	case rep.Failover == nil && len(watches(ap.State, group)) > 0:
 		return tooOldToWatch
+	case clientCAFor(ap.State, group) != "" && rep.Env.ClientCADir == "":
+		return tooOldForClientCerts // it would turn away everyone who needs a certificate
 	}
 	return ""
 }
@@ -632,6 +640,9 @@ func (h *Hub) rollout(group string, next Applied, takeover []string) (err error)
 		rep := h.links[m.ID].report
 		if g := next.State.group(group); g.SharedAddress != "" && rep.Share == nil {
 			err = fmt.Errorf("%s runs an older hadeck that can't share an address. Update it on the Updates page first", m.Name)
+		}
+		if clientCAFor(next.State, group) != "" && rep.Env.ClientCADir == "" {
+			err = fmt.Errorf("%s runs an older hadeck that can't ask for client certificates. Update it on the Updates page first", m.Name)
 		}
 		t := target{m.ID, m.Name, bundleFor(&next, group, rep.Env), slices.Contains(takeover, m.ID)}
 		targets = append(targets, t)
@@ -784,7 +795,7 @@ func (h *Hub) behind(group string, ap *Applied) []target {
 		if old := tooOld(ap, group, l.report); old != "" {
 			l.failed, l.failMsg, l.failOut = b.ID, old, ""
 			continue
-		} else if l.failMsg == tooOldToShare || l.failMsg == tooOldToWatch {
+		} else if l.failMsg == tooOldToShare || l.failMsg == tooOldToWatch || l.failMsg == tooOldForClientCerts {
 			l.failed, l.failMsg = "", ""
 		}
 		if l.report.Running != b.ID && l.failed != b.ID {

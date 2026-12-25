@@ -34,7 +34,7 @@ async function apply(groups, takeover = []) {
 function get(port, host, p = "/", o = {}) {
   return new Promise(res => {
     const m = o.tls ? https : http;
-    const q = m.request({ host: "127.0.0.1", port, path: p, agent: false, servername: o.tls ? host : undefined, ca, headers: { host, ...o.headers }, timeout: 4000 }, r => {
+    const q = m.request({ host: "127.0.0.1", port, path: p, agent: false, servername: o.tls ? host : undefined, ca, cert: o.cert, key: o.key, headers: { host, ...o.headers }, timeout: 4000 }, r => {
       let b = ""; const cert = o.tls && r.socket.getPeerCertificate();
       r.on("data", c => b += c).on("end", () => { let j = null; try { j = JSON.parse(b); } catch {} res({ code: r.statusCode, h: r.headers, b, j, cert }); });
     });
@@ -121,7 +121,22 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   // On an IPv6 socket HAProxy sees IPv4 visitors as IPv6 ones.
   await api("PUT", "/api/groups/" + office, { ...(await state()).state.groups.find(g => g.id === office), ipv6: true });
   ok((await api("POST", "/api/sites", site("Dup", ["both.test"], [office])))._ === 400, "duplicate domain at one location refused");
-  await api("PUT", "/api/groups/main", { ...(await state()).state.groups.find(g => g.id === "main"), requests: true });
+  // A certificate authority for visitors, one visitor of it, and a stranger with a certificate of their own making.
+  const ssl = (...a) => d("exec", NET + "-ctl", "openssl", ...a), ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"], pemOf = f => d("exec", NET + "-ctl", "cat", "/tmp/" + f) + "\n";
+  ssl("req", "-x509", ...ec, "-keyout", "/tmp/ca.key", "-out", "/tmp/ca.pem", "-subj", "/CN=Visitors", "-days", "2");
+  ssl("req", ...ec, "-keyout", "/tmp/ann.key", "-out", "/tmp/ann.csr", "-subj", "/CN=ann");
+  ssl("x509", "-req", "-in", "/tmp/ann.csr", "-CA", "/tmp/ca.pem", "-CAkey", "/tmp/ca.key", "-CAcreateserial", "-out", "/tmp/ann.pem", "-days", "1");
+  ssl("req", "-x509", ...ec, "-keyout", "/tmp/eve.key", "-out", "/tmp/eve.pem", "-subj", "/CN=eve", "-days", "1");
+  const ann = { tls: 1, cert: pemOf("ann.pem"), key: pemOf("ann.key") }, eve = { tls: 1, cert: pemOf("eve.pem"), key: pemOf("eve.key") };
+  const vault = site("Vault", ["vault.blog.test"], ["main"], { tls: "cert", clientCert: true });
+  ok(/add the certificate authorities/.test((await api("POST", "/api/sites", vault)).error), "a website can't ask for client certificates before the location knows which to accept");
+  r = await api("PUT", "/api/groups/main", { ...(await state()).state.groups.find(g => g.id === "main"), clientCAs: pemOf("ca.key") + pemOf("ca.pem") });
+  ok(/private key/.test(r.error), "a private key among the certificate authorities is refused", r);
+  ok(/not an authority/.test((await api("PUT", "/api/groups/main", { ...(await state()).state.groups.find(g => g.id === "main"), clientCAs: pemOf("ann.pem") })).error), "a visitor's certificate isn't taken for an authority");
+  await api("PUT", "/api/groups/main", { ...(await state()).state.groups.find(g => g.id === "main"), requests: true, clientCAs: pemOf("ca.pem") });
+  ok((await api("POST", "/api/sites", vault))._ === 200, "then it can");
+  // An HTTPS website for visits that the counts of Blog's requests, further down, mustn't see.
+  await api("POST", "/api/sites", site("Open", ["open.blog.test"], ["main"], { tls: "cert" }));
   const own = (await api("POST", "/api/certs/selfsigned", { domains: ["blog.test", "*.blog.test"] })).id;
   ca = [d("exec", NET + "-ctl", "cat", `/var/lib/hadeck/certs/${own}.pem`)];
   r = await apply(["main"]);
@@ -156,6 +171,16 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   }
   r = await get(B + 81, "names.test");
   ok(r.j?.auth === undefined && r.j.proto === "http" && !r.h["x-frame-options"] && r.h["content-type"] === "application/json", "other websites keep their headers", [r.j, r.h]);
+  for (const [n, q] of [["a1", B + 441], ["a2", B + 442]]) {
+    r = await get(q, "vault.blog.test", "/", { tls: 1 });
+    ok(r.code === 403 && /needs a client certificate/.test(r.b), n + " turns away visitors without a client certificate", r);
+    r = await get(q, "vault.blog.test", "/", eve);
+    ok(r.code === 403 && /not accepted/.test(r.b), n + " turns away a certificate from an unknown authority", r);
+    r = await get(q, "vault.blog.test", "/", ann);
+    ok(r.code === 200 && r.j?.name === "one", n + " lets in a visitor with a certificate from the location's authority", r);
+    r = await get(q, "open.blog.test", "/x", eve);
+    ok(r.code === 200 && r.j?.name === "one", n + " serves its other websites whatever certificate a visitor sends", r);
+  }
   r = await get(B + 83, "down.test");
   ok(r.code === 503 && r.b === shown("Down") && r.h["content-type"] === "text/html; charset=utf-8" && r.h["retry-after"] === "300", "maintenance shows the website's own page", r);
   for (const [n, p] of [["a1", B + 81], ["a2", B + 82]]) {

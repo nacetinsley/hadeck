@@ -249,6 +249,14 @@ function usersEditor(s) {
       (s.tls === "off" || !s.redirectHttps) && h("div.note", 0, h("p", 0, s.tls === "off" ? "Without HTTPS, passwords can be read by others on the network." : "Turn on “Send HTTP visitors to HTTPS” above, or passwords can be sent without encryption."))] : []).filter(Boolean));
   draw(); return Object.assign(box, { draw });
 }
+function certEditor(s) {
+  const box = h("div.form");
+  const draw = () => { const none = s.groups.filter(g => !S.state.groups.find(x => x.id === g)?.clientCAs); box.replaceChildren(...[
+    check(s, "clientCert", "Ask for a client certificate", { onchange: draw, hint: "Only browsers and devices that hold a certificate from one of the location's certificate authorities get in. Everyone else is turned away before your servers see them." }),
+    s.clientCert && s.tls === "off" && h("div.note", 0, h("p", 0, "Client certificates need HTTPS. Choose a certificate for this website above.")),
+    s.clientCert && none.length > 0 && h("div.note", 0, h("p", 0, "First say which certificates to accept: add the certificate authorities under “Client certificates” in the settings of ", none.map((g, i) => [i > 0 && (i === none.length - 1 ? " and " : ", "), h("a", { href: "#/location/" + g }, groupName(g))]), "."))].filter(Boolean)); };
+  draw(); return Object.assign(box, { draw });
+}
 function limitEditor(s) {
   const box = h("div.form");
   const draw = () => box.replaceChildren(...[
@@ -283,7 +291,7 @@ const poolOptions = pool => [
 pages.website = (main, id) => {
   const isNew = id === "new", src = S.state.sites.find(s => s.id === id);
   if (!isNew && !src) { main.replaceChildren(h("p", 0, "That website no longer exists."), h("a", { href: "#/websites" }, "All websites")); return; }
-  const s = isNew ? { name: "", domains: [], groups: [filter.group || S.state.groups[0].id], status: "live", kind: "proxy", tls: "acme", redirectHttps: true, hsts: false, allow: [], users: [], limitRequests: 0, limitSeconds: 0, redirectTo: "", redirectKeep: true, redirectCode: 302, pool: newPool(), paths: [], headers: [], maintenancePage: "", errorPage: "" } : structuredClone(src);
+  const s = isNew ? { name: "", domains: [], groups: [filter.group || S.state.groups[0].id], status: "live", kind: "proxy", tls: "acme", redirectHttps: true, hsts: false, allow: [], users: [], clientCert: false, limitRequests: 0, limitSeconds: 0, redirectTo: "", redirectKeep: true, redirectCode: 302, pool: newPool(), paths: [], headers: [], maintenancePage: "", errorPage: "" } : structuredClone(src);
   if (!s.pool.servers.length) s.pool.servers.push(newServer());
   s.redirectCode ||= 302; s.users ||= []; s.limitRequests ||= 0; s.headers ||= [];
   const slot = h("div"), dest = h("div.form"), secure = h("div.form"), paths = h("div.form"), protect = h("div.form"), own = h("div.form"), fail = h("div.form"), failNow = h("div.form");
@@ -294,7 +302,7 @@ pages.website = (main, id) => {
     s.kind === "proxy" && page("errorPage", "Page for when your servers can't be reached", "Something went wrong", "HTML that visitors see instead of HAProxy's own message when no server answers, with status 502, 503 or 504. Errors your servers send themselves are passed on as they are. Leave empty for HAProxy's message."),
     h("p.small.muted", 0, "Each page is one file of up to 10,000 bytes. Put styles in the page itself, and link to images that are kept somewhere else, since this website can't serve them then.")].filter(Boolean));
   s.failover ||= { main: "", backup: "", manual: false };
-  let users;
+  let users, cert;
   const drawFail = () => { const f = s.failover, gs = S.state.groups.filter(g => s.groups.includes(g.id));
     if (!gs.some(g => g.id === f.main)) f.main = "";
     if (!f.main) f.backup = ""; else if (f.backup === f.main || !gs.some(g => g.id === f.backup)) f.backup = gs.find(g => g.id !== f.main)?.id || "";
@@ -307,7 +315,7 @@ pages.website = (main, id) => {
         f.main && h("p.small.muted", 0, "hadeck doesn't copy the website or its data to the backup location. The servers there must be ready to take over."),
         f.main && !S.failoverToken && h("div.note", 0, h("p", 0, "Add a Cloudflare token for failover in ", h("a", { href: "#/settings" }, "Settings"), ".")),
         ...noAddress.map(x => h("div.note", 0, h("p", 0, "Enter the public address of " + groupName(x) + " in ", h("a", { href: "#/location/" + x }, "its settings"), " first.")))]].flat().filter(Boolean)); };
-  const drawProtect = () => protect.replaceChildren(h("h2", 0, "Who can visit"), ...(s.kind === "proxy" ? [users = usersEditor(s), limitEditor(s)] : []),
+  const drawProtect = () => protect.replaceChildren(h("h2", 0, "Who can visit"), ...(s.kind === "proxy" ? [users = usersEditor(s), cert = certEditor(s), limitEditor(s)] : []),
     area(s, "allow", "Only allow these addresses", { placeholder: "192.168.0.0/16", hint: "One address or range per line. Leave empty to allow everyone." }));
   const drawPaths = () => paths.replaceChildren(...s.paths.map((p, i) => h("div.path", 0,
     h("div.head", 0, h("h3", 0, "Path rule"), h("button.link.danger", { type: "button", onclick: () => { s.paths.splice(i, 1); drawPaths(); } }, "Remove")),
@@ -319,7 +327,7 @@ pages.website = (main, id) => {
     ...(s.kind === "proxy" ? [serversEditor(s.pool), paths] : [
       input(s, "redirectTo", "Redirect to", { placeholder: "https://example.com", required: true }), check(s, "redirectKeep", "Keep the page address", { hint: "/page goes to https://example.com/page" }),
       select(s, "redirectCode", "Type", [[302, "Temporary (302)"], [301, "Permanent (301)"], [307, "Temporary, keep method (307)"], [308, "Permanent, keep method (308)"]])])); drawPaths(); };
-  const drawTLS = () => { users?.draw(); const a = S.acme[s.id], set = S.state.settings; secure.replaceChildren(...[
+  const drawTLS = () => { users?.draw(); cert?.draw(); const a = S.acme[s.id], set = S.state.settings; secure.replaceChildren(...[
     select(s, "tls", "HTTPS", [["acme", "Free certificate, checked over port 80"], ["acme-dns", "Free certificate, checked through Cloudflare DNS"], ["cert", "Use a certificate I added"], ["off", "No HTTPS"]], { onchange: drawTLS,
       hint: { acme: "The domains must point here, and port 80 must be reachable from the internet.", "acme-dns": "Also covers wildcards and internal websites.", cert: "The certificate is chosen by domain from the Certificates page.", off: "Visitors connect without encryption." }[s.tls] }),
     s.tls.startsWith("acme") && !set.acmeAgree && h("div.note", 0, h("p", 0, "Accept the certificate authority's terms in ", h("a", { href: "#/settings" }, "Settings"), " before applying, or no certificate will be issued.")),
@@ -590,6 +598,9 @@ pages.location = (main, id) => {
       h("p.small.muted", 0, "Where visitors on the internet reach this location, on ports 80 and 443. Only needed for websites that switch to another location when one fails: their DNS records are pointed at this address.")),
     h("section.panel.pad", 0, h("div.two", 0, n("httpPort", "HTTP port"), n("httpsPort", "HTTPS port"), n("connectTimeout", "Connect timeout", "Seconds"), n("serverTimeout", "Response timeout", "Seconds"), n("tunnelTimeout", "WebSocket timeout", "Seconds"), n("maxConn", "Maximum connections")),
       check(g, "ipv6", "Also listen on IPv6", { hint: "The machines need IPv6 turned on." })),
+    h("section.panel.pad", 0, h("h2", 0, "Client certificates"),
+      area(g, "clientCAs", "Certificate authorities", { code: true, rows: "5", placeholder: "-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----", hint: "The certificates, in PEM form, of the authorities that sign your visitors' client certificates. Never their private keys. Websites here that ask for a client certificate accept any certificate signed by one of these, until it expires." }),
+      h("p.small.muted", 0, "While a website here asks for one, browsers that hold such a certificate offer it at every HTTPS website of this location. Only the websites that ask for it look at it.")),
     h("section.panel.pad", 0, h("h2", 0, "Recent requests"),
       check(g, "requests", "Remember each website's latest requests", { hint: "Shows who visited, which page, and what went wrong, on the website's traffic page. That includes visitors' addresses. They stay in memory on the machines, up to 300 per website, and are gone when hadeck restarts there." })),
     h("section.panel.pad", 0, area(g, "extraSections", "Extra HAProxy configuration", { code: true, rows: "7", placeholder: "listen stats\n    bind :9000\n    stats enable\n    stats uri /\n    stats auth admin:choose-a-password", hint: "Whole sections, added to the end of the file. Use this for anything the forms don't cover." })),

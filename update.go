@@ -529,6 +529,15 @@ func (h *Hub) installRelease() (restart bool, err error) {
 			return false, bad("Version %s is older, and doesn't accept the website passwords saved for %s. Remove them and apply first, then enter them again after going back.", rel.Version, strings.Join(sites, ", "))
 		}
 	}
+	if newer(clientCertSince, rel.Version) {
+		sites, err := h.sitesWhere(func(s Site) bool { return s.ClientCert })
+		if err != nil {
+			return false, err
+		}
+		if len(sites) > 0 {
+			return false, bad("Version %s is older, and would let everyone visit %s, which only people with a client certificate may now. Turn that off and apply first, or protect them another way.", rel.Version, strings.Join(sites, ", "))
+		}
+	}
 	if rel.Version != version {
 		name := programName(runtime.GOOS, runtime.GOARCH)
 		if rel.Files[name] == "" {
@@ -570,6 +579,17 @@ const bcryptSince = "0.6.0"
 // bcryptSites names the websites with a password older versions don't accept,
 // whether it is saved or in service.
 func (h *Hub) bcryptSites() ([]string, error) {
+	return h.sitesWhere(func(site Site) bool {
+		return slices.ContainsFunc(site.Users, func(u User) bool { return strings.HasPrefix(u.Hash, "$2") })
+	})
+}
+
+// clientCertSince is the first version that can ask visitors for a client
+// certificate. Older ones would serve those websites to anyone.
+const clientCertSince = "0.7.0"
+
+// sitesWhere names the websites something is true of, saved or in service.
+func (h *Hub) sitesWhere(is func(Site) bool) ([]string, error) {
 	st, err := h.store.load()
 	if err != nil {
 		return nil, err
@@ -587,10 +607,8 @@ func (h *Hub) bcryptSites() ([]string, error) {
 	var names []string
 	for _, s := range states {
 		for _, site := range s.Sites {
-			for _, u := range site.Users {
-				if strings.HasPrefix(u.Hash, "$2") && !slices.Contains(names, site.Name) {
-					names = append(names, site.Name)
-				}
+			if is(site) && !slices.Contains(names, site.Name) {
+				names = append(names, site.Name)
 			}
 		}
 	}

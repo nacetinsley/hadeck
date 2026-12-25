@@ -161,9 +161,25 @@ Under "Who can visit" on a website's page:
 
 - **Ask for a name and password.** The browser asks before showing anything, and the password isn't passed on to your server. Use it with HTTPS. Apps that sign in with an `Authorization` header of their own won't work behind it.
 - **Limit how many requests each visitor can make.** Visitors over the limit get "Too many requests" (429), and wrong passwords count too. IPv6 visitors are counted by /64 network. Each machine counts separately, and applying changes starts the count again.
+- **Ask for a client certificate.** Only browsers and devices that hold a certificate you issued get in. See [Client certificates](#client-certificates).
 - **Only allow these addresses.**
 
 If a proxy or CDN such as Cloudflare is in front, list its addresses under "Trusted proxies" in the location's settings. Otherwise all visitors share a few addresses, and one limit.
+
+## Client certificates
+
+A website can be closed to everyone except browsers and devices that hold a certificate from your own certificate authority. Unlike a password, nothing has to be typed, and it works for apps as well.
+
+1. **Say which certificates to accept.** Under "Client certificates" in the location's settings, paste the certificate of each authority that signs your visitors' certificates, in PEM form. Never a private key.
+2. **Turn on "Ask for a client certificate"** under "Who can visit" on the website's page. The website needs HTTPS.
+3. **Apply.**
+
+- Visitors without a certificate, or with one that has expired or comes from another authority, get "403 Forbidden" and never reach your servers.
+- **The authorities belong to the location, not to the website.** Every website there that asks for a certificate accepts a certificate from any of them. Use different locations to keep groups of visitors apart.
+- **Other websites aren't closed, but they are affected a little.** Client certificates are asked for when the connection is made, before HAProxy knows which website it is for. So while any website at a location asks for one, browsers that hold such a certificate offer it at every HTTPS website there. Visitors without one notice nothing, and only the websites that ask for it look at it.
+- A certificate is accepted until it expires. To shut one out sooner, replace the authority: there are no revocation lists.
+- Certificates for automatic HTTPS are still issued and renewed for these websites.
+- Every machine at the location needs hadeck 0.7.0 or newer. hadeck won't go back to an older version while a website asks for client certificates, because that version would open it to everyone.
 
 ## Headers
 
