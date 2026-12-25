@@ -424,7 +424,7 @@ func (s *Site) normalize() error {
 		s.Pool.normalizeEmpty()
 		s.Paths = []Path{}
 		s.Users, s.LimitRequests, s.LimitSeconds = []User{}, 0, 0
-		s.Headers = []Header{}
+		s.Headers = nil
 	case "", "proxy":
 		s.Kind = "proxy"
 		if err := s.normalizeHeaders(); err != nil {
@@ -469,8 +469,10 @@ var ownHeaders = map[string]string{
 }
 
 func (s *Site) normalizeHeaders() error {
-	if s.Headers == nil {
-		s.Headers = []Header{}
+	if len(s.Headers) == 0 {
+		// As in a website saved before there were headers, so that the review
+		// doesn't call it changed.
+		s.Headers = nil
 	}
 	seen := map[string]bool{}
 	for i := range s.Headers {

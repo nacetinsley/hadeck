@@ -326,8 +326,8 @@ func TestHeaders(t *testing.T) {
 	if err := st.normalize(); err != nil {
 		t.Fatal(err)
 	}
-	if len(st.Sites[2].Headers) != 0 {
-		t.Error("a redirect kept headers it can't send")
+	if st.Sites[1].Headers != nil || st.Sites[2].Headers != nil {
+		t.Error("a redirect kept headers it can't send, or a website without any looks changed")
 	}
 	get := serve(t, render(st, "main", "", RenderEnv{}), addr, map[string]string{"X-Debug": "1", "Accept-Language": "en", "X-Other": "stays"})
 	for _, path := range []string{"/", "/deep/x"} {
