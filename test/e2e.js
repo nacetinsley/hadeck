@@ -92,10 +92,12 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   process.exit(fails ? 1 : 0);
 
   async function core() {
+  const headerValue = 'it\'s "100%" $HOME %[src] \\ # x';
   // ---- first apply
   await api("POST", "/api/sites", site("Blog", ["blog.test", "www.blog.test"], ["main"], { tls: "cert", redirectHttps: true, hsts: true, paths: [{ path: "/api", strip: true, pool: { servers: [srv("helper", 8002)], healthPath: "/health" } }] }));
   await api("POST", "/api/sites", site("Wild", ["*.blog.test"], ["main"], { pool: { servers: [srv("helper", 8003)] } }));
-  await api("POST", "/api/sites", site("Both", ["both.test"], ["main", office]));
+  await api("POST", "/api/sites", site("Both", ["both.test"], ["main", office], { headers: [{ on: "request", action: "set", name: "Authorization", value: headerValue }, { on: "request", action: "remove", name: "X-Forwarded-Proto" }, { on: "response", action: "set", name: "X-Frame-Options", value: headerValue }, { on: "response", action: "remove", name: "Content-Type" }] }));
+  ok(/can't be changed/.test((await api("POST", "/api/sites", site("Framing", ["framing.test"], [office], { headers: [{ on: "response", action: "remove", name: "Content-Length" }] }))).error), "headers that carry the message itself can't be changed");
   await api("POST", "/api/sites", site("Names", ["names.test"], ["main"], { errorPage: "<p>unseen", pool: { servers: [srv("helper", 8001), srv("helper", 8002), srv("hosts-only.lan", 8003)] } }));
   const applied = Date.now();
   const ownPage = '<!doctype html>\r\n<title>Zur\u00fcck "bald"</title>\n<p style=\'x\'>100% $HOME \\n # %[src] \u65e5\u672c</p> ', shown = n => ownPage.replaceAll("\r", "") + n;
@@ -148,6 +150,12 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   ok((await get(B + 83, "blog.test")).code === 404, "a website is absent from locations it isn't assigned to");
   r = await get(B + 83, "moved.test", "/a?b=c");
   ok(r.code === 308 && r.h.location === "https://new.test/a?b=c", "redirect website keeps the path", r.h);
+  for (const [n, p] of [["a1", B + 81], ["a2", B + 82], ["b1", B + 83]]) {
+    r = await get(p, "both.test");
+    ok(r.j?.auth === headerValue && r.j.proto === undefined && r.h["x-frame-options"] === headerValue && !r.h["content-type"], n + " sets and removes the website's headers both ways", [r.j, r.h]);
+  }
+  r = await get(B + 81, "names.test");
+  ok(r.j?.auth === undefined && r.j.proto === "http" && !r.h["x-frame-options"] && r.h["content-type"] === "application/json", "other websites keep their headers", [r.j, r.h]);
   r = await get(B + 83, "down.test");
   ok(r.code === 503 && r.b === shown("Down") && r.h["content-type"] === "text/html; charset=utf-8" && r.h["retry-after"] === "300", "maintenance shows the website's own page", r);
   for (const [n, p] of [["a1", B + 81], ["a2", B + 82]]) {

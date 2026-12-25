@@ -68,10 +68,21 @@ type Site struct {
 	Pool  Pool   `json:"pool"`
 	Paths []Path `json:"paths"`
 
+	Headers []Header `json:"headers"`
+
 	// The person's own HTML. Empty: hadeck's page, and HAProxy's.
 	MaintenancePage string   `json:"maintenancePage"`
 	ErrorPage       string   `json:"errorPage"` // when no server gives an answer
 	Failover        Failover `json:"failover"`
+}
+
+// Header sets or removes one header, on requests to the servers or on
+// answers to visitors. Value is plain text, never an HAProxy expression.
+type Header struct {
+	On     string `json:"on"`     // request, response
+	Action string `json:"action"` // set, remove
+	Name   string `json:"name"`
+	Value  string `json:"value"`
 }
 
 // User may open a password-protected website. Password only ever arrives from
@@ -142,11 +153,12 @@ func (st *State) sitesIn(group string) []Site {
 func (s *Site) auto() bool { return s.TLS == "acme" || s.TLS == "acme-dns" }
 
 var (
-	reID    = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`)
-	reLabel = regexp.MustCompile(`^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$`)
-	rePath  = regexp.MustCompile(`^/[A-Za-z0-9/_.~-]*$`)
-	reEmail = regexp.MustCompile(`^[^\s@"'\\]+@[^\s@"'\\]+$`)
-	reUser  = regexp.MustCompile(`^[A-Za-z0-9._@+-]{1,64}$`)
+	reID     = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`)
+	reLabel  = regexp.MustCompile(`^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$`)
+	rePath   = regexp.MustCompile(`^/[A-Za-z0-9/_.~-]*$`)
+	reEmail  = regexp.MustCompile(`^[^\s@"'\\]+@[^\s@"'\\]+$`)
+	reHeader = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+	reUser   = regexp.MustCompile(`^[A-Za-z0-9._@+-]{1,64}$`)
 	// bcrypt, or SHA-512 from before 0.6.0.
 	reHash   = regexp.MustCompile(`^(\$2a\$[0-9]{2}\$[./A-Za-z0-9]{53}|\$6\$rounds=[0-9]{4,6}\$[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{86})$`)
 	reNonID  = regexp.MustCompile(`[^a-z0-9]+`)
@@ -427,8 +439,12 @@ func (s *Site) normalize() error {
 		s.Pool.normalizeEmpty()
 		s.Paths = []Path{}
 		s.Users, s.LimitRequests, s.LimitSeconds = []User{}, 0, 0
+		s.Headers = nil
 	case "", "proxy":
 		s.Kind = "proxy"
+		if err := s.normalizeHeaders(); err != nil {
+			return err
+		}
 		if err := s.normalizeProtection(); err != nil {
 			return err
 		}
@@ -455,6 +471,58 @@ func (s *Site) normalize() error {
 		}
 	default:
 		return fmt.Errorf("site type %q is not valid", s.Kind)
+	}
+	return nil
+}
+
+// Headers that hadeck or HAProxy sets, or that say how a message is sent.
+// Changing those by hand breaks connections or misleads the servers.
+var ownHeaders = map[string]string{
+	"host":            `use "Host name to send" under More options instead`,
+	"x-forwarded-for": "HAProxy adds it after these rules, so it can't be changed here",
+	"content-length":  "", "transfer-encoding": "", "connection": "", "keep-alive": "", "upgrade": "", "te": "", "trailer": "", "proxy-connection": "",
+}
+
+func (s *Site) normalizeHeaders() error {
+	if len(s.Headers) == 0 {
+		// As in a website saved before there were headers, so that the review
+		// doesn't call it changed.
+		s.Headers = nil
+	}
+	seen := map[string]bool{}
+	for i := range s.Headers {
+		h := &s.Headers[i]
+		h.Name, h.Value = strings.TrimSpace(h.Name), strings.TrimSpace(h.Value)
+		if !reHeader.MatchString(h.Name) {
+			return fmt.Errorf("header names can use letters, digits, - and _, like X-Frame-Options, not %q", h.Name)
+		}
+		if h.On != "request" && h.On != "response" {
+			return fmt.Errorf("header %s must be for requests or for answers", h.Name)
+		}
+		key := strings.ToLower(h.Name)
+		if why, own := ownHeaders[key]; own {
+			if why == "" {
+				why = "it says how the message itself is sent"
+			}
+			return fmt.Errorf("the header %s can't be changed: %s", h.Name, why)
+		}
+		if seen[h.On+" "+key] {
+			return fmt.Errorf("the header %s is listed twice", h.Name)
+		}
+		seen[h.On+" "+key] = true
+		switch h.Action {
+		case "remove":
+			h.Value = ""
+		case "set":
+			if h.Value == "" {
+				return fmt.Errorf("enter a value for the header %s, or remove it instead", h.Name)
+			}
+			if len(h.Value) > 2000 || !utf8.ValidString(h.Value) || hasControl(h.Value, false) {
+				return fmt.Errorf("the value of the header %s must be one line of up to 2000 characters", h.Name)
+			}
+		default:
+			return fmt.Errorf("header %s must be set or removed", h.Name)
+		}
 	}
 	return nil
 }

@@ -259,6 +259,19 @@ function limitEditor(s) {
     s.limitRequests > 0 && h("p.small.muted", 0, "One page can take dozens of requests. Visitors over the limit see “Too many requests” until they slow down. People who share an internet connection count as one visitor, and each machine counts separately. If a proxy or CDN is in front, add it to Trusted proxies in the location's settings, or everyone counts as one visitor.")].filter(Boolean));
   draw(); return box;
 }
+const headerKinds = [["request set", "Set on requests to my servers"], ["request remove", "Remove from requests to my servers"], ["response set", "Set on answers to visitors"], ["response remove", "Remove from answers to visitors"]];
+function headersEditor(s) {
+  const box = h("div.form");
+  const draw = () => box.replaceChildren(h("h2", 0, "Headers"), ...[
+    s.headers.length > 0 && h("fieldset", 0, h("legend", 0, "Headers to change"), ...s.headers.map((x, i) => h("div.header", 0,
+      h("select", { "aria-label": "What to do", onchange: e => { [x.on, x.action] = e.target.value.split(" "); draw(); } }, headerKinds.map(([v, t]) => h("option", { value: v, selected: v === x.on + " " + x.action }, t))),
+      h("input", { placeholder: x.on === "request" ? "X-Api-Key" : "X-Frame-Options", "aria-label": "Header name", spellcheck: "false", autocomplete: "off", required: true, pattern: "[A-Za-z0-9][A-Za-z0-9_\\-]*", maxlength: "64", title: "Letters, digits, - and _", value: x.name, oninput: e => x.name = e.target.value }),
+      x.action === "set" ? h("input", { placeholder: x.on === "request" ? "Value" : "DENY", "aria-label": "Value", spellcheck: "false", autocomplete: "off", required: true, maxlength: "2000", value: x.value, oninput: e => x.value = e.target.value }) : h("span"),
+      h("button.link.danger", { type: "button", "aria-label": "Remove the rule for " + (x.name || "header " + (i + 1)), onclick: () => { s.headers.splice(i, 1); draw(); } }, "Remove")))),
+    h("div", 0, h("button", { type: "button", onclick: () => { s.headers.push({ on: "response", action: "set", name: "", value: "" }); draw(); [...box.querySelectorAll(".header > input:nth-child(2)")].at(-1).focus(); } }, "Add header")),
+    h("p.small.muted", 0, "Setting a header replaces one that is already there. Values are sent exactly as typed. They apply to every path of this website, and answers include HAProxy's own, such as the page for when your servers can't be reached.")].filter(Boolean));
+  draw(); return box;
+}
 const balanceSelect = pool => select(pool, "balance", "With several servers", [["roundrobin", "Take turns"], ["leastconn", "Send to the least busy"], ["source", "Keep each visitor address on one server"], ["first", "Fill the first server, then the next"]]);
 const poolOptions = pool => [
   balanceSelect(pool),
@@ -270,11 +283,12 @@ const poolOptions = pool => [
 pages.website = (main, id) => {
   const isNew = id === "new", src = S.state.sites.find(s => s.id === id);
   if (!isNew && !src) { main.replaceChildren(h("p", 0, "That website no longer exists."), h("a", { href: "#/websites" }, "All websites")); return; }
-  const s = isNew ? { name: "", domains: [], groups: [filter.group || S.state.groups[0].id], status: "live", kind: "proxy", tls: "acme", redirectHttps: true, hsts: false, allow: [], users: [], limitRequests: 0, limitSeconds: 0, redirectTo: "", redirectKeep: true, redirectCode: 302, pool: newPool(), paths: [], maintenancePage: "", errorPage: "" } : structuredClone(src);
+  const s = isNew ? { name: "", domains: [], groups: [filter.group || S.state.groups[0].id], status: "live", kind: "proxy", tls: "acme", redirectHttps: true, hsts: false, allow: [], users: [], limitRequests: 0, limitSeconds: 0, redirectTo: "", redirectKeep: true, redirectCode: 302, pool: newPool(), paths: [], headers: [], maintenancePage: "", errorPage: "" } : structuredClone(src);
   if (!s.pool.servers.length) s.pool.servers.push(newServer());
-  s.redirectCode ||= 302; s.users ||= []; s.limitRequests ||= 0;
+  s.redirectCode ||= 302; s.users ||= []; s.limitRequests ||= 0; s.headers ||= [];
   const slot = h("div"), dest = h("div.form"), secure = h("div.form"), paths = h("div.form"), protect = h("div.form"), own = h("div.form"), fail = h("div.form"), failNow = h("div.form");
   const page = (k, label, title, hint) => area(s, k, label, { code: true, rows: "6", placeholder: "<!doctype html>\n<title>" + title + "</title>\n<h1>" + title + "</h1>", hint });
+  const heads = h("section.panel.pad", 0, headersEditor(s)), drawHeads = () => heads.style.display = s.kind === "proxy" ? "" : "none";
   const drawOwn = () => own.replaceChildren(...[
     page("maintenancePage", "Maintenance page", "Back soon", "HTML that visitors see while the status is “Show a maintenance page”. Leave empty for hadeck's own page."),
     s.kind === "proxy" && page("errorPage", "Page for when your servers can't be reached", "Something went wrong", "HTML that visitors see instead of HAProxy's own message when no server answers, with status 502, 503 or 504. Errors your servers send themselves are passed on as they are. Leave empty for HAProxy's message."),
@@ -301,7 +315,7 @@ pages.website = (main, id) => {
     serversEditor(p.pool), h("details", 0, h("summary", 0, "More options"), h("div.form", 0, poolOptions(p.pool))))),
     h("div", 0, h("button", { type: "button", onclick: () => { s.paths.push({ path: "", strip: false, pool: newPool() }); drawPaths(); } }, "Send a path elsewhere")));
   const drawDest = () => { dest.replaceChildren(
-    select(s, "kind", "What should it do?", [["proxy", "Send visitors to my servers"], ["redirect", "Redirect to another address"]], { onchange: () => { drawDest(); drawProtect(); drawOwn(); } }),
+    select(s, "kind", "What should it do?", [["proxy", "Send visitors to my servers"], ["redirect", "Redirect to another address"]], { onchange: () => { drawDest(); drawProtect(); drawOwn(); drawHeads(); } }),
     ...(s.kind === "proxy" ? [serversEditor(s.pool), paths] : [
       input(s, "redirectTo", "Redirect to", { placeholder: "https://example.com", required: true }), check(s, "redirectKeep", "Keep the page address", { hint: "/page goes to https://example.com/page" }),
       select(s, "redirectCode", "Type", [[302, "Temporary (302)"], [301, "Permanent (301)"], [307, "Temporary, keep method (307)"], [308, "Permanent, keep method (308)"]])])); drawPaths(); };
@@ -315,10 +329,10 @@ pages.website = (main, id) => {
     s.tls !== "off" && check(s, "hsts", "Tell browsers to always use HTTPS", { hint: "Browsers remember this for a year, so turn it on once HTTPS works." })].filter(Boolean)); };
   const save = e => { e.preventDefault(); act(e.submitter, slot, async () => {
     const body = structuredClone(s); if (!body.name.trim()) body.name = body.domains[0] || "";
-    if (body.kind === "redirect") { body.pool = { ...newPool(), servers: [] }; body.paths = []; }
+    if (body.kind === "redirect") { body.pool = { ...newPool(), servers: [] }; body.paths = []; body.headers = []; }
     await api(isNew ? "POST" : "PUT", "sites" + (isNew ? "" : "/" + id), body); await refresh(); toast("Saved. It goes live when you apply."); location.hash = "#/websites";
   }); };
-  drawDest(); drawProtect(); drawTLS(); drawOwn(); drawFail();
+  drawDest(); drawProtect(); drawTLS(); drawOwn(); drawHeads(); drawFail();
   const now = live(failNow, () => [S.failover[id], src?.failover], () => !isNew && src.failover?.main && failoverStatus(src, S.failover[id], slot));
   now();
   main.replaceChildren(h("div.head", 0, h("h1", 0, isNew ? "Add website" : src.name), !isNew && h("a.button", { href: "#/traffic/" + id }, "Traffic and requests")), h("form.form", { onsubmit: save },
@@ -328,6 +342,7 @@ pages.website = (main, id) => {
       S.state.groups.length > 1 && groupsPicker(s, drawFail),
       select(s, "status", "Status", [["live", "Live"], ["maintenance", "Show a maintenance page"], ["off", "Turned off"]])),
     h("section.panel.pad", 0, dest), h("section.panel.pad", 0, secure), h("section.panel.pad", 0, protect),
+    heads,
     h("section.panel.pad", 0, h("details", { open: !!(s.maintenancePage || s.errorPage) }, h("summary", 0, "Your own maintenance and error pages"), own)),
     S.state.groups.length > 1 && h("section.panel.pad", 0, fail, failNow),
     h("section.panel.pad", 0, h("details", 0, h("summary", 0, "More options"), h("div.form", 0, poolOptions(s.pool)))),

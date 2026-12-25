@@ -96,6 +96,7 @@ details[open] > summary { margin-bottom: 1rem; }
 .server .more { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; align-items: center; padding: .1rem 0 .6rem; }
 .server .more input[type=number] { width: 5.5rem; }
 .user { display: grid; grid-template-columns: minmax(7rem, 1fr) minmax(9rem, 2fr) 5rem; gap: .6rem; align-items: center; }
+.header { display: grid; grid-template-columns: 18.5rem minmax(7rem, 2fr) minmax(7rem, 3fr) 4rem; gap: .6rem; align-items: center; }
 .path { border: 1px solid var(--line); border-radius: 6px; padding: 1rem; display: grid; gap: 1rem; background: var(--sunk); }
 
 .diff { border: 1px solid var(--line); border-radius: 6px; max-height: 26rem; background: var(--sunk); }
@@ -140,7 +141,7 @@ dialog::backdrop { background: rgb(10 25 38 / .5); }
   nav { order: 3; flex-basis: 100%; }
   .server > .row { flex-wrap: nowrap; }
   .server, .server.tcp { grid-template-columns: 1fr 6.5rem; }
-  .user { grid-template-columns: 1fr; }
+  .user, .header { grid-template-columns: 1fr; }
   .two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   nav a { padding-block: .5rem; }
 }

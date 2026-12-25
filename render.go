@@ -396,6 +396,20 @@ func renderPool(w func(string, ...any), env RenderEnv, name string, site Site, p
 	if p.Sticky {
 		w("    cookie HADECK insert indirect nocache httponly")
 	}
+	for _, h := range site.Headers {
+		// Answers are changed last of all, so that HAProxy's own, such as an
+		// error page, get the headers too.
+		rule := "http-request"
+		if h.On == "response" {
+			rule = "http-after-response"
+		}
+		if h.Action == "remove" {
+			w("    %s del-header %s", rule, h.Name)
+		} else {
+			// The value is a format string to HAProxy, where % starts an expression.
+			w("    %s set-header %s %s", rule, h.Name, quote(strings.ReplaceAll(h.Value, "%", "%%")))
+		}
+	}
 	if site.ErrorPage != "" {
 		// Only what HAProxy answers by itself. A server's own errors pass through.
 		for _, code := range []int{502, 503, 504} {
