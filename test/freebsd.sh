@@ -10,6 +10,10 @@ if [ "$1" = build ]; then
   export CGO_ENABLED=0
   GOOS=freebsd go vet .
   GOOS=freebsd GOARCH=amd64 go test -c -o "$B/hadeck.test" .
+  rm -f "$B/key"
+  export SIGN_KEY="$B/key" # for this test alone
+  pub=$(go run . signing-key "$SIGN_KEY")
+  export LDFLAGS="-X main.testSigner=$pub"
   for v in 0.2.0 0.3.0; do
     OUT="$B/$v" sh package.sh $v freebsd/amd64 >/dev/null
     cp "$B/$v/hadeck-$v.tar.gz" "$B/"

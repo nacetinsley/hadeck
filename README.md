@@ -72,11 +72,24 @@ The Updates page updates the controller and then every machine, one at a time. H
 New versions come from either:
 
 - **GitHub releases.** Choose "Save and check now" on the Updates page once, and hadeck checks every day from then on. It never installs anything by itself. If you use a private fork, enter its name and a fine-grained token for that project only, with Contents set to read-only.
-- **A release file**, `hadeck-VERSION.tar.gz`, made by `./build.sh VERSION` and added on the Updates page.
+- **A release file**, `hadeck-VERSION.tar.gz`, added on the Updates page.
 
-To publish a version on GitHub, push a tag. The workflow in `.github/workflows/release.yml` tests and builds it, and publishes it only if every test passes:
+Either way, hadeck 0.9.0 and newer only accept a release that is signed with a key named in the running version's `signing.pub`. Older versions accept any release, so nothing changes until a machine runs 0.9.0.
 
-    git tag v0.2.0 && git push origin v0.2.0
+### Publishing a version
+
+This needs Docker, and [GitHub's command line tool](https://cli.github.com), signed in.
+
+1. **Once: make a signing key** with `./release.sh key`. It keeps the private key in `.hadeck/signing.key` in your home directory, and adds the public one to `signing.pub`. Commit `signing.pub`, never the private key.
+2. **Push a tag.** The workflow in `.github/workflows/release.yml` tests and builds the version, and keeps it as a draft that nobody is offered:
+
+       git tag v0.9.0 && git push origin v0.9.0
+
+3. **Sign and publish it** when the workflow is done, with `./release.sh 0.9.0`. It builds the same version on your computer, and stops if GitHub's programs aren't exactly the same.
+
+**Back up the private key somewhere safe and offline.** Without it, no new version can be installed from the Updates page, and every machine has to be updated by hand. To have a second key, or replace one, add its public key to `signing.pub` and publish a version signed with the old key first.
+
+If you use a fork, put your own public key in its `signing.pub`. Moving between a fork and the original takes installing the program by hand once.
 
 Versions before 0.2.0 can't update themselves. Copy the new program over once and run `./hadeck install controller`, and `./hadeck install agent` on each machine. Containers are updated by replacing the image.
 
@@ -272,7 +285,7 @@ The controller sends the emails, so it can't report that it's down itself or has
 
 - Website passwords are stored as bcrypt hashes with a low cost, because HAProxy checks them on every request. Use long ones that aren't used anywhere else. Ones set before 0.6.0 are SHA-512 hashes until you type them again. Versions before 0.6.0 don't accept the new ones. Remove them and apply before you go back to one of those versions, then enter them again. hadeck won't go back while a website still has one.
 - The controller holds every private key, the Cloudflare tokens and the password for email alerts. Back up `/var/lib/hadeck` and protect it. Machines at a backup location hold the failover token, in `/var/lib/hadeck-agent/failover.json`.
-- Whoever can publish releases to the GitHub project chooses what the Updates page offers. Checksums catch damaged files, not a compromised GitHub account.
+- Releases must be signed with a key that isn't on GitHub, so a compromised GitHub account can't put a program on your machines through the Updates page. Programs you download and install by hand aren't checked.
 - Agents do what the controller says, and they run as root to manage HAProxy. Whoever controls the controller controls those machines.
 - hadeck owns `haproxy.cfg` on the machines it manages. An existing file is backed up to `/var/lib/hadeck-agent/backups` and only replaced after you confirm. For anything the forms don't cover, use "Extra HAProxy configuration" in a location's settings.
 - Switching to another location works through DNS at Cloudflare. With another DNS provider, you switch by hand.

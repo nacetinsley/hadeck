@@ -9,9 +9,12 @@ mkdir -p build/svc
 # Releases to update between. 0.4.0 has a controller that can't start; 0.5.0 an
 # agent that starts but never reaches its controller.
 docker run --rm -v "$W:/src:ro" -v "$W/build/svc:/out" -v hadeck-go:/go -v hadeck-cache:/root/.cache golang:1.26-alpine sh -c '
-  export LDFLAGS="-X main.agentPatience=20s"
+  # A key for this test alone.
+  export SIGN_KEY=/tmp/key CGO_ENABLED=0
+  cd /src && pub=$(go run -buildvcs=false . signing-key $SIGN_KEY) || exit 1
+  export LDFLAGS="-X main.agentPatience=20s -X main.testSigner=$pub"
   one() {
-    mkdir /s$1 && cp -r /src/*.go /src/go.* /src/web /src/package.sh /src/LICENSE /src/THIRD-PARTY-LICENSES /s$1 && cd /s$1
+    mkdir /s$1 && cp -r /src/*.go /src/go.* /src/web /src/signing.pub /src/package.sh /src/LICENSE /src/THIRD-PARTY-LICENSES /s$1 && cd /s$1
     [ $1 != 0.4.0 ] || sed -i "s/^\tproved := guardUpdate.*/&\n\tlog.Fatal(\"broken on purpose\")/" main.go
     [ $1 != 0.5.0 ] || sed -i "s/^\tcl := pinnedClient(a.cred.Fingerprint)$/\tcl := pinnedClient(\"broken on purpose\")/" agent.go
     [ $1 = 0.1.0 ] || [ $1 = 0.2.0 ] || [ $1 = 0.3.0 ] || grep -q "broken on purpose" *.go || exit 1
