@@ -135,6 +135,8 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   ok(/not an authority/.test((await api("PUT", "/api/groups/main", { ...(await state()).state.groups.find(g => g.id === "main"), clientCAs: pemOf("ann.pem") })).error), "a visitor's certificate isn't taken for an authority");
   await api("PUT", "/api/groups/main", { ...(await state()).state.groups.find(g => g.id === "main"), requests: true, clientCAs: pemOf("ca.pem") });
   ok((await api("POST", "/api/sites", vault))._ === 200, "then it can");
+  // An HTTPS website for visits that the counts of Blog's requests, further down, mustn't see.
+  await api("POST", "/api/sites", site("Open", ["open.blog.test"], ["main"], { tls: "cert" }));
   const own = (await api("POST", "/api/certs/selfsigned", { domains: ["blog.test", "*.blog.test"] })).id;
   ca = [d("exec", NET + "-ctl", "cat", `/var/lib/hadeck/certs/${own}.pem`)];
   r = await apply(["main"]);
@@ -176,7 +178,7 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
     ok(r.code === 403 && /not accepted/.test(r.b), n + " turns away a certificate from an unknown authority", r);
     r = await get(q, "vault.blog.test", "/", ann);
     ok(r.code === 200 && r.j?.name === "one", n + " lets in a visitor with a certificate from the location's authority", r);
-    r = await get(q, "blog.test", "/x", eve);
+    r = await get(q, "open.blog.test", "/x", eve);
     ok(r.code === 200 && r.j?.name === "one", n + " serves its other websites whatever certificate a visitor sends", r);
   }
   r = await get(B + 83, "down.test");
