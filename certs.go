@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -172,12 +173,42 @@ func saveUploaded(dir, certPEM, keyPEM string) (string, error) {
 	if time.Now().After(leaf.NotAfter) {
 		return "", fmt.Errorf("this certificate expired on %s", leaf.NotAfter.Format("2 January 2006"))
 	}
-	name := leaf.Subject.CommonName
-	if len(leaf.DNSNames) > 0 {
-		name = leaf.DNSNames[0]
+	names := leaf.DNSNames
+	if len(names) == 0 {
+		names = []string{leaf.Subject.CommonName}
 	}
-	id := slug(strings.Replace(name, "*", "wildcard", 1))
+	uploadMu.Lock()
+	defer uploadMu.Unlock()
+	id := uploadID(dir, names)
 	return id, writeCert(dir, id, append(certs, key...))
+}
+
+// uploadMu keeps two uploads from choosing the same file name at once.
+var uploadMu sync.Mutex
+
+// uploadID names the file for an uploaded certificate. A renewal takes the
+// place of the certificate it renews: the stored one with the same first name
+// whose names the new one all carries. Anything else gets a file of its own,
+// because different names can shorten to the same slug.
+func uploadID(dir string, names []string) string {
+	has := func(n string) bool {
+		return slices.ContainsFunc(names, func(m string) bool { return strings.EqualFold(m, n) })
+	}
+	for _, c := range listCerts(dir) {
+		if !c.Auto && strings.EqualFold(c.Domains[0], names[0]) && !slices.ContainsFunc(c.Domains, func(n string) bool { return !has(n) }) {
+			return c.ID
+		}
+	}
+	base := slug(strings.Replace(names[0], "*", "wildcard", 1))
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.ToLower(strings.Join(names, "\n")))))
+	id := base
+	for n := 8; n <= len(sum); n += 8 {
+		if _, err := os.Lstat(filepath.Join(dir, id+".pem")); err != nil {
+			break
+		}
+		id = base + "-" + sum[:n]
+	}
+	return id
 }
 
 func selfSigned(names []string, days int) ([]byte, error) {
