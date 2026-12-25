@@ -69,7 +69,8 @@ details[open] > summary { margin-bottom: 1rem; }
 
 /* The website list: each row is a patch lead from domain to servers. */
 .filters { display: flex; gap: .75rem; flex-wrap: wrap; }
-.filters input { flex: 1 1 14rem; } .filters select { flex: 0 1 14rem; }
+.filters input { flex: 1 1 14rem; } .filters select { flex: 0 1 13rem; }
+.hidden { padding: .8rem 1.25rem; border-top: 1px solid var(--line); max-width: none; }
 .sites { list-style: none; margin: 0; padding: 0; border-radius: 7px; overflow: hidden; }
 .changes { margin: 0; padding-left: 1.2rem; }
 .site { display: grid; grid-template-columns: minmax(0, 5fr) minmax(3rem, 2fr) minmax(0, 5fr); align-items: center; padding: .95rem 1.25rem; color: inherit; text-decoration: none; }
@@ -137,6 +138,7 @@ dialog::backdrop { background: rgb(10 25 38 / .5); }
 
 @media (max-width: 44rem) {
   .site { grid-template-columns: 1fr; gap: .35rem; }
+  .filters select { flex: 1 1 9rem; } .filters input, .filters select:first-of-type { flex-basis: 100%; }
   .lead { width: 4rem; margin: .35rem 3px; }
   header .bar { row-gap: 0; justify-content: space-between; }
   nav { order: 3; flex-basis: 100%; }

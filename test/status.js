@@ -24,4 +24,23 @@ says("each machine reaches one of two shared servers", [home(A, "down"), home(B,
   "Not reachable from every machine: " + A + ", no reply, only from haproxy; " + B + ", no reply, only from proxy");
 says("shared servers down everywhere", [home(A, "down"), office(A, "down")], "down", "Server down: no reply");
 says("paused servers don't count", [home(A, "up"), home(B, "off")], "up", "Server up");
+
+// ---- the filters of the website list
+const matches = new Function("S", cut("const list =", "\n") + cut("const groupName =", "\n") + cut("function siteStatus", "\npages.websites") + "\nreturn (s, f) => siteMatches(s, { ...noFilter, ...f });")(
+  { state: { groups: [{ id: "home", name: "Home" }] }, certs: [], acme: { live: { error: "refused" } }, health: { broken: [home(A, "down")] } });
+const site = (id, o) => ({ id, name: id, domains: [id + ".test"], groups: ["home"], status: "live", kind: "proxy", tls: "off", pool: { servers: [{ address: "10.0.0.1", port: 80 }] }, ...o });
+const sites = [site("live", { tls: "acme" }), site("broken"), site("moved", { kind: "redirect", groups: ["office"], redirectTo: "https://new.test", pool: { servers: [] } }), site("resting", { status: "maintenance" }), site("gone", { status: "off" })];
+function lists(what, f, want) {
+  const got = sites.filter(s => matches(s, f)).map(s => s.id).join(" "), ok = got === want;
+  console.log((ok ? "ok   " : "FAIL ") + what + (ok ? "" : "  got: " + got)); if (!ok) fails++;
+}
+lists("turned off websites are left out at first", {}, "live broken moved resting");
+lists("also when searching", { q: "gone" }, "");
+lists("every website", { status: "all" }, "live broken moved resting gone");
+lists("only turned off", { status: "off" }, "gone");
+lists("only live", { status: "live" }, "live broken moved");
+lists("only the maintenance page", { status: "maintenance" }, "resting");
+lists("a server or certificate problem", { status: "problem" }, "live broken");
+lists("only redirects", { kind: "redirect" }, "moved");
+lists("filters add up", { kind: "proxy", group: "home", status: "all", q: " 10.0.0.1:80 " }, "live broken resting gone");
 process.exit(fails ? 1 : 0);
