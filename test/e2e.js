@@ -57,7 +57,7 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   d("cp", NET + "-pebble:/test/certs/pebble.minica.pem", root + "/build/minica.pem");
   const bin = ["-v", root + "/build:/b:ro"];
   up("ctl", [...bin, "-p", `127.0.0.1:${B + 400}:8443`, "-e", "HADECK_HTTP=1", "-e", "SSL_CERT_FILE=/b/minica.pem", "-e", "HADECK_CLOUDFLARE_API=http://helper:8009", "-e", "HADECK_ALERT_MINUTE=1s", "hadeck-test:deb13", "/b/hadeck", "controller"]);
-  const m = (n, img, a, b) => up(n, [...bin, "--cap-add", "NET_ADMIN", "-p", `127.0.0.1:${a}:80`, "-p", `127.0.0.1:${b}:443`, "hadeck-test:" + img, "sh", "-c", "while ! [ -f /var/lib/hadeck-agent/agent.json ]; do sleep .2; done; exec /b/hadeck agent"]);
+  const m = (n, img, a, b) => up(n, [...bin, "--cap-add", "NET_ADMIN", "-e", "HADECK_CLOUDFLARE_API=http://helper:8009", "-e", "HADECK_FAILOVER_MINUTE=3s", "-p", `127.0.0.1:${a}:80`, "-p", `127.0.0.1:${b}:443`, "hadeck-test:" + img, "sh", "-c", "while ! [ -f /var/lib/hadeck-agent/agent.json ]; do sleep .2; done; exec /b/hadeck agent"]);
   m("a1", "deb13", B + 81, B + 441); m("a2", "deb12", B + 82, B + 442); m("b1", "alpine", B + 83, B + 443);
 
   // ---- setup and sign-in
@@ -312,7 +312,6 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   await api("PUT", "/api/settings", { acmeEmail: "a@example.com", acmeAgree: true, acmeDirectory: "https://pebble:14000/dir" });
   ok((await api("PUT", "/api/cloudflare", { token: "bad" }))._ === 400, "bad Cloudflare token refused");
   ok((await api("PUT", "/api/cloudflare", { token: "good-token" })).zones?.[0] === "dns.test", "Cloudflare token accepted");
-  ok(!JSON.stringify(await state()).includes("good-token"), "the token isn't sent back to the browser");
   await api("POST", "/api/sites", site("Auto", ["auto.test"], ["main"], { tls: "acme", redirectHttps: true }));
   await api("POST", "/api/sites", site("Dns", ["dns.test", "*.dns.test"], ["main", office], { tls: "acme-dns" }));
   r = await apply(["main", office], Object.values(id));
@@ -369,6 +368,32 @@ const site = (name, domains, groups, o = {}) => ({ name, domains, groups, status
   await share("");
   r = await apply(["main"]);
   ok(r.error === "" && !!await until("release", async () => !(await holders()).length && !visit()), "turning it off releases it", r);
+
+  // ---- failover to another location
+  const pub = { main: ip("a1"), [office]: ip("b1") };
+  for (const g of (await state()).state.groups.filter(g => pub[g.id])) await api("PUT", "/api/groups/" + g.id, { ...g, publicAddress: pub[g.id] });
+  ok((await api("PUT", "/api/groups/main", { ...main, sharedAddress: "", publicAddress: "127.0.0.1" }))._ === 400, "a public address that isn't one is refused");
+  ok((await api("PUT", "/api/failover-token", { token: "bad" }))._ === 400 && (await api("PUT", "/api/failover-token", { token: "good-token" })).zones?.[0] === "dns.test", "the failover token is checked");
+  const cf = (p, body) => JSON.parse(d("exec", NET + "-ctl", "curl", "-s", "-H", "Authorization: Bearer good-token", ...(body ? ["-d", JSON.stringify(body)] : []), "http://helper:8009" + p)).result;
+  const points = () => cf("/zones/z1/dns_records")[0].content;
+  cf("/seed", [{ id: "r1", type: "A", name: "fail.dns.test", content: pub.main, ttl: 60 }]);
+  const failing = { failover: { main: "main", backup: office, manual: false } };
+  ok((await api("POST", "/api/sites", site("Nowhere", ["nowhere.dns.test"], ["main"], failing)))._ === 400, "failover needs the website at both locations");
+  const fo = (await api("POST", "/api/sites", site("Fail", ["fail.dns.test"], ["main", office], failing))).id;
+  r = await apply(["main", office]);
+  ok(r.error === "", "apply a website with failover", r);
+  const view = async () => (await state()).failover[fo];
+  ok(!!await until("watching", async () => { const v = await view(); return v?.at === "main" && v.mainOk && v.watching === 1 && !v.error; }), "the backup location watches the main one", await view());
+  ok(!JSON.stringify(await state()).includes("good-token") && !d("exec", NET + "-a1", "ls", "/var/lib/hadeck-agent").includes("failover.json") && d("exec", NET + "-b1", "cat", "/var/lib/hadeck-agent/failover.json").includes("good-token"), "only the backup location's machines get the token, and the browser doesn't");
+  const mailed = (what, re) => until(what, async () => JSON.parse(d("exec", NET + "-ctl", "curl", "-s", "http://helper:8026/")).find(m => re.test(m)), 60);
+  ok((await api("PUT", "/api/alerts", { on: true, server: "helper", port: 8025, security: "none", user: "", from: "hadeck@example.com", to: ["me@example.com"], minutes: 3 }))._ === 200, "email alerts are on");
+  d("stop", "-t", "1", NET + "-a1"); t = Date.now();
+  ok(!!await until("DNS to switch", async () => points() === pub[office]), "DNS switches to the backup location when the main one stops answering", points());
+  ok(!!await mailed("email about the switch", /fail\.dns\.test switched to Office/) && (await view()).at === "backup", "and an email says so", await view());
+  d("start", NET + "-a1"); t = Date.now();
+  // The wait is 15 seconds here, counted from the start of the first check that got an answer, and a check takes up to 8.
+  ok(!!await until("DNS to go back", async () => points() === pub.main) && Date.now() - t > 6000, "it goes back once the main location has worked for a while", Date.now() - t);
+  ok(!!await mailed("email about going back", /fail\.dns\.test is back at Main/), "and an email says that too");
 
   }
 })().catch(e => { console.error(e.stderr || e); process.exit(1); });

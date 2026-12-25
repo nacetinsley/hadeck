@@ -39,6 +39,8 @@ type Group struct {
 	UnknownHost    string   `json:"unknownHost"` // "404", "drop" or "site:<id>"
 	TrustedProxies []string `json:"trustedProxies"`
 	SharedAddress  string   `json:"sharedAddress"` // empty: each machine only has its own
+	PublicAddress  string   `json:"publicAddress"` // where visitors reach this location; needed for failover
+	PublicAddress6 string   `json:"publicAddress6"`
 	ExtraSections  string   `json:"extraSections"`
 	Requests       bool     `json:"requests"` // machines remember recent requests
 }
@@ -64,6 +66,8 @@ type Site struct {
 
 	Pool  Pool   `json:"pool"`
 	Paths []Path `json:"paths"`
+
+	Failover Failover `json:"failover"`
 }
 
 // User may open a password-protected website. Password only ever arrives from
@@ -265,6 +269,11 @@ func (st *State) normalize() error {
 			if !groups[g] {
 				return fmt.Errorf("%s: location %q no longer exists", site.label(), g)
 			}
+		}
+		if err := st.checkFailover(site); err != nil {
+			return fmt.Errorf("%s: %w", site.label(), err)
+		}
+		for _, g := range site.Groups {
 			if site.Status == "off" {
 				continue
 			}
@@ -314,6 +323,13 @@ func (g *Group) normalize() error {
 			return fmt.Errorf("the shared address must be an IPv4 address like 192.168.1.50")
 		}
 		g.SharedAddress = a.String()
+	}
+	var err error
+	if g.PublicAddress, err = publicAddress(g.PublicAddress, false); err != nil {
+		return err
+	}
+	if g.PublicAddress6, err = publicAddress(g.PublicAddress6, true); err != nil {
+		return err
 	}
 	if g.HTTPPort == g.HTTPSPort {
 		return fmt.Errorf("HTTP and HTTPS need different ports")
