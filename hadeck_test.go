@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,6 +26,9 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+// Everything HAProxy's config gives a meaning to, in a page of the person's own.
+const trickyPage = "<!doctype html>\r\n<title>Zur\u00fcck \"bald\"</title>\n\t<p style='x'>100% $HOME ${HOME} \\n \\x41 \\\" # {a} %[src] %% 'q' \\</p>\n\n<p>\u65e5\u672c\u8a9e</p> if { always_false }"
+
 func srv(a string, p int) Server { return Server{Address: a, Port: p} }
 
 func fullState() State {
@@ -37,10 +41,10 @@ func fullState() State {
 			Pool: Pool{Servers: []Server{srv("127.0.0.1", 8001), {Address: "::1", Port: 8002, Backup: true, Weight: 5}}, HealthPath: "/health?x=1&y=2", Sticky: true},
 			Paths: []Path{{Path: "/api/", Strip: true, Pool: Pool{Servers: []Server{{Address: "localhost", Port: 9443, TLS: true, TLSVerify: true}}}},
 				{Path: "/api/v2.0", Pool: Pool{Servers: []Server{{Address: "10.1.1.1", Port: 443, TLS: true, Disabled: true}}, HostHeader: "in.example.com:8443", CustomLines: "http-request set-header X-A b"}}}},
-		{ID: "wild", Name: "Wild", Domains: []string{"*.example.com"}, TLS: "cert", Allow: []string{"192.168.0.0/16", "::1"}, Users: []User{{Name: "a.b@c", Password: "it's \"$HOME\" #1"}}, LimitRequests: 50, LimitSeconds: 10, Pool: Pool{Servers: []Server{srv("127.0.0.1", 8003)}, Balance: "leastconn"}},
+		{ID: "wild", Name: "Wild", Domains: []string{"*.example.com"}, TLS: "cert", ErrorPage: trickyPage, Allow: []string{"192.168.0.0/16", "::1"}, Users: []User{{Name: "a.b@c", Password: "it's \"$HOME\" #1"}}, LimitRequests: 50, LimitSeconds: 10, Pool: Pool{Servers: []Server{srv("127.0.0.1", 8003)}, Balance: "leastconn"}},
 		{ID: "old", Name: "Old", Domains: []string{"old.example.org"}, Kind: "redirect", RedirectTo: "https://blog.example.com/x?a=1", RedirectCode: 301},
 		{ID: "keep", Name: "Keep", Domains: []string{"keep.example.org"}, Kind: "redirect", RedirectTo: "https://blog.example.com/", RedirectKeep: true},
-		{ID: "down", Name: "Down", Domains: []string{"down.example.org"}, Status: "maintenance", Pool: Pool{Servers: []Server{srv("127.0.0.1", 1)}}},
+		{ID: "down", Name: "Down", Domains: []string{"down.example.org"}, Status: "maintenance", MaintenancePage: trickyPage, Pool: Pool{Servers: []Server{srv("127.0.0.1", 1)}}},
 		{ID: "off", Name: "Off", Domains: []string{"down.example.org"}, Status: "off", Pool: Pool{Servers: []Server{srv("127.0.0.1", 1)}}},
 	}
 	for i := range st.Sites {
@@ -151,6 +155,9 @@ func TestRejectsBadInput(t *testing.T) {
 		"no servers":       func(s *State) { s.Sites[0].Pool.Servers = nil },
 		"acme http":        func(s *State) { s.Settings.AcmeDirectory = "http://x" },
 		"trusted":          func(s *State) { s.Groups[0].TrustedProxies = []string{"x"} },
+		"page control":     func(s *State) { s.Sites[0].MaintenancePage = "<p>a\x00b" },
+		"page not text":    func(s *State) { s.Sites[0].ErrorPage = "<p>\xff\xfe" },
+		"page too long":    func(s *State) { s.Sites[0].ErrorPage = strings.Repeat("x", maxPage+1) },
 	}
 	for name, f := range cases {
 		st := fullState()
@@ -162,6 +169,91 @@ func TestRejectsBadInput(t *testing.T) {
 	st := fullState()
 	if err := st.normalize(); err != nil {
 		t.Error(err)
+	}
+}
+
+// Visitors must get a page of the person's own exactly as it was typed, and
+// whole, from a real HAProxy.
+func TestOwnPages(t *testing.T) {
+	bin := findHAProxy()
+	if bin == "" {
+		t.Skip("haproxy not installed")
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	st := defaultState()
+	st.Groups[0].HTTPPort, st.Groups[0].HTTPSPort = l.Addr().(*net.TCPAddr).Port, 1
+	long := strings.Repeat("\u00e9\"$\\\n", maxPage/6)
+	none := Pool{Servers: []Server{{Address: "127.0.0.1", Port: 1, Disabled: true}}}
+	st.Sites = []Site{
+		{ID: "down", Name: "Down", Domains: []string{"down.test"}, Status: "maintenance", MaintenancePage: trickyPage, Pool: none},
+		{ID: "long", Name: "Long", Domains: []string{"long.test"}, Status: "maintenance", MaintenancePage: long, Pool: none},
+		{ID: "moved", Name: "Moved", Domains: []string{"moved.test"}, Status: "maintenance", Kind: "redirect", RedirectTo: "https://example.com", MaintenancePage: "<p>moving", ErrorPage: "<p>unused"},
+		{ID: "plain", Name: "Plain", Domains: []string{"plain.test"}, Status: "maintenance", Pool: none},
+		{ID: "dead", Name: "Dead", Domains: []string{"dead.test"}, ErrorPage: long, Pool: none,
+			Paths: []Path{{Path: "/own", Pool: Pool{Servers: none.Servers, CustomLines: "http-error status 503 content-type text/plain string path hdr Cache-Control no-store"}}}},
+		{ID: "usual", Name: "Usual", Domains: []string{"usual.test"}, Pool: none},
+	}
+	for i := range st.Sites {
+		st.Sites[i].Groups = []string{"main"}
+	}
+	if err := st.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if st.Sites[2].ErrorPage != "" {
+		t.Error("a redirect kept an error page it can't show")
+	}
+	file := filepath.Join(t.TempDir(), "haproxy.cfg")
+	if err := os.WriteFile(file, []byte(render(st, "main", "", RenderEnv{})), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "-db", "-f", file)
+	out := &bytes.Buffer{}
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	get := func(host, path string) (*http.Response, string) {
+		t.Helper()
+		req, _ := http.NewRequest("GET", "http://"+addr+path, nil)
+		req.Host = host
+		var res *http.Response
+		for i := 0; i < 50; i++ {
+			if res, err = http.DefaultClient.Do(req); err == nil {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res, string(b)
+	}
+	typed := strings.ReplaceAll(trickyPage, "\r\n", "\n")
+	for _, c := range []struct{ host, path, want, kind string }{
+		{"down.test", "/", typed, "text/html; charset=utf-8"},
+		{"long.test", "/", strings.TrimSpace(long), "text/html; charset=utf-8"},
+		{"moved.test", "/", "<p>moving", "text/html; charset=utf-8"},
+		{"dead.test", "/", strings.TrimSpace(long), "text/html; charset=utf-8"},
+		{"dead.test", "/own/x", "path", "text/plain"}, // the path's own directives come later, and win
+	} {
+		res, body := get(c.host, c.path)
+		if res.StatusCode != 503 || body != c.want || res.Header.Get("Content-Type") != c.kind || res.Header.Get("Cache-Control") != "no-store" {
+			t.Errorf("%s%s: %d %q %q, %d bytes for %d:\n%.300q", c.host, c.path, res.StatusCode, res.Header.Get("Content-Type"), res.Header.Get("Cache-Control"), len(body), len(c.want), body)
+		}
+	}
+	if _, body := get("plain.test", "/"); !strings.Contains(body, "<h1>Down for maintenance</h1>") {
+		t.Errorf("hadeck's own maintenance page: %q", body)
+	}
+	if res, body := get("usual.test", "/"); res.StatusCode != 503 || !strings.Contains(body, "No server is available") {
+		t.Errorf("HAProxy's own error: %d %q", res.StatusCode, body)
 	}
 }
 
