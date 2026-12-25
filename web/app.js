@@ -13,6 +13,12 @@ function h(tag, attrs, ...kids) {
   e.append(...kids.flat(3).filter(k => k !== null && k !== undefined && k !== false));
   return e;
 }
+function svg(tag, attrs, ...kids) {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v !== undefined && v !== null) e.setAttribute(k, v);
+  e.append(...kids.flat(3).filter(k => k !== null && k !== undefined && k !== false));
+  return e;
+}
 class Refused extends Error { constructor(m, d) { super(m); Object.assign(this, d); } }
 async function api(method, path, body) {
   let r;
@@ -25,7 +31,7 @@ async function api(method, path, body) {
 }
 let toastTimer;
 function toast(t) { $("toast").textContent = t; clearTimeout(toastTimer); toastTimer = setTimeout(() => $("toast").textContent = "", 4000); }
-const plural = (n, one, many = one + "s") => n + " " + (n === 1 ? one : many);
+const plural = (n, one, many = one + "s") => n.toLocaleString() + " " + (n === 1 ? one : many);
 const list = a => a.length < 2 ? a.join("") : a.slice(0, -1).join(", ") + " and " + a.at(-1);
 const when = t => new Date(t).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 const day = t => new Date(t).toLocaleDateString(undefined, { dateStyle: "medium" });
@@ -70,19 +76,26 @@ async function start() {
   const s = await api("GET", "session").catch(e => ({ error: e }));
   if (s.error) { $("app").replaceChildren(h("main.gate", 0, errorNote(s.error), h("button", { onclick: start }, "Try again"))); return; }
   if (s.authed) { await refresh(); shell(); return route(); }
-  const m = { password: "", code: "", again: "" }, slot = h("div");
+  const m = { password: "", code: "", again: "" }, slot = h("div"), fields = h("div.form");
   const go = e => { e.preventDefault(); act(e.submitter, slot, async () => {
     if (s.setup && m.password !== m.again) throw new Refused("The two passwords don't match");
-    await api("POST", s.setup ? "setup" : "login", m); await refresh(); shell(); route();
+    const r = await api("POST", s.setup ? "setup" : "login", m);
+    if (r.needCode) {
+      fields.replaceChildren(input(m, "code", "Code from your phone app", { autocomplete: "one-time-code", spellcheck: "false", required: true, hint: "Lost your phone? Enter one of your recovery codes instead." }));
+      fields.querySelector("input").focus(); return;
+    }
+    await refresh(); shell(); route();
   }); };
   $("app").replaceChildren(h("main.gate", 0, h("img", { src: "icon.svg", alt: "" }),
     h("h1", 0, s.setup ? "Set up hadeck" : "Sign in to hadeck"),
     s.setup && h("p.muted", 0, "The setup code was printed when hadeck was installed. It's also in the controller's log and in the file setup-code in its data directory."),
-    h("form.form", { onsubmit: go },
-      s.setup && input(m, "code", "Setup code", { autocomplete: "off", required: true, autofocus: true }),
-      input(m, "password", s.setup ? "Choose a password" : "Password", { type: "password", required: true, autofocus: !s.setup, minlength: s.setup ? "10" : null, autocomplete: s.setup ? "new-password" : "current-password", hint: s.setup && "At least 10 characters" }),
-      s.setup && input(m, "again", "Repeat the password", { type: "password", required: true, autocomplete: "new-password" }),
+    h("form.form", { onsubmit: go }, fields,
       slot, h("div", 0, h("button.primary", 0, s.setup ? "Set password" : "Sign in"))), footer()));
+  fields.replaceChildren(...[
+      s.setup && input(m, "code", "Setup code", { autocomplete: "off", required: true }),
+      input(m, "password", s.setup ? "Choose a password" : "Password", { type: "password", required: true, minlength: s.setup ? "10" : null, autocomplete: s.setup ? "new-password" : "current-password", hint: s.setup && "At least 10 characters" }),
+      s.setup && input(m, "again", "Repeat the password", { type: "password", required: true, autocomplete: "new-password" })].filter(Boolean));
+  fields.querySelector("input").focus();
 }
 // HAProxy's trademark policy asks for this on every page that uses the name.
 const footer = () => h("footer.small.muted", 0, "HAProxy\u00ae is a registered trademark of HAProxy Technologies SAS, which is not affiliated with hadeck and does not endorse it.");
@@ -118,7 +131,7 @@ const pages = {};
 async function route() {
   if (!S || !$("main")) return;
   let [, page, arg] = location.hash.split("/"); if (!pages[page]) page = "websites";
-  const tab = { website: "websites", service: "services", location: "locations", review: "" }[page] ?? page;
+  const tab = { website: "websites", traffic: "websites", service: "services", location: "locations", review: "" }[page] ?? page;
   for (const a of $("nav").children) a.dataset.tab === tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
   if ($("dialog").open) closeDialog();
   view = null;
@@ -164,7 +177,9 @@ pages.websites = main => {
   const pick = h("select", { "aria-label": "Location", onchange: e => { filter.group = e.target.value; v.update(); } }, h("option", { value: "" }, "All locations"), S.state.groups.map(g => h("option", { value: g.id, selected: filter.group === g.id }, g.name)));
   main.replaceChildren(h("div.head", 0, h("h1", 0, "Websites"), h("a.button.primary", { href: "#/website/new" }, "Add website")),
     h("div.filters", 0, h("input", { type: "search", placeholder: "Search domains, names and servers", "aria-label": "Search", value: filter.q, oninput: e => { filter.q = e.target.value; v.update(); } }), S.state.groups.length > 1 && pick), box);
-  const v = { update: live(box, () => [S.state, S.health, S.acme, S.certs, filter, S.machines.length], () => {
+  // Changes all the time, so it's filled in without redrawing the list.
+  const counts = () => { for (const e of box.querySelectorAll("[data-traffic]")) { const [n, bad] = S.traffic[e.dataset.traffic] || []; e.textContent = n ? plural(n, "request") + " in the last hour" + (bad ? ", " + bad.toLocaleString() + " failed" : "") : ""; } };
+  const draw = live(box, () => [S.state, S.health, S.acme, S.certs, filter, S.machines.length], () => {
     if (!S.state.sites.length) return h("div.empty", 0, h("h2", 0, "No websites yet"),
       h("p", 0, S.machines.length ? "Add a website to send a domain to one of your servers." : "First connect a machine running HAProxy, then add the websites it should serve."),
       S.machines.length ? h("a.button.primary", { href: "#/website/new" }, "Add website") : h("a.button.primary", { href: "#/locations" }, "Connect a machine"));
@@ -179,9 +194,10 @@ pages.websites = main => {
       return h("li", 0, h("a.site", { href: "#/website/" + s.id },
         h("div", 0, h("div.domain", 0, s.domains[0]), h("div.small.muted", 0, [s.domains.length > 1 && "and " + plural(s.domains.length - 1, "other domain"), S.state.groups.length > 1 && list(s.groups.map(groupName))].filter(Boolean).join(", at ").replace(/^(?!and)(.+)/, S.state.groups.length > 1 ? "At $1" : "$1") || s.name)),
         h("div.lead." + lead, { "aria-hidden": "true" }),
-        h("div.to", 0, h("div", 0, to, s.paths?.length ? " and " + plural(s.paths.length, "path rule") : ""), h("div.small", 0, h("span." + tone, 0, text), p && h("span.bad", 0, ". " + p)))));
+        h("div.to", 0, h("div", 0, to, s.paths?.length ? " and " + plural(s.paths.length, "path rule") : ""), h("div.small", 0, h("span." + tone, 0, text), p && h("span.bad", 0, ". " + p)), h("div.small.muted", { "data-traffic": s.id }))));
     }));
-  }) };
+  });
+  const v = { update: () => { draw(); counts(); } };
   return v;
 };
 
@@ -273,7 +289,7 @@ pages.website = (main, id) => {
     await api(isNew ? "POST" : "PUT", "sites" + (isNew ? "" : "/" + id), body); await refresh(); toast("Saved. It goes live when you apply."); location.hash = "#/websites";
   }); };
   drawDest(); drawProtect(); drawTLS();
-  main.replaceChildren(h("h1", 0, isNew ? "Add website" : src.name), h("form.form", { onsubmit: save },
+  main.replaceChildren(h("div.head", 0, h("h1", 0, isNew ? "Add website" : src.name), !isNew && h("a.button", { href: "#/traffic/" + id }, "Traffic and requests")), h("form.form", { onsubmit: save },
     h("section.panel.pad", 0,
       area(s, "domains", "Domains", { placeholder: "example.com\nwww.example.com", required: true, hint: "One per line. *.example.com matches every name directly or further below it." }),
       input(s, "name", "Name", { hint: "Optional. Shown in this interface only." }),
@@ -283,6 +299,132 @@ pages.website = (main, id) => {
     h("section.panel.pad", 0, h("details", 0, h("summary", 0, "More options"), h("div.form", 0, poolOptions(s.pool)))),
     slot, h("div.row", 0, h("button.primary", 0, "Save website"), h("a.button", { href: "#/websites" }, "Cancel"),
       !isNew && h("button.danger", { type: "button", onclick: () => confirmThen("Delete " + src.name + "?", "It stays live until you apply the change.", "Delete website", async () => { await api("DELETE", "sites/" + id); location.hash = "#/websites"; }) }, "Delete website"))));
+};
+
+// ---- traffic and recent requests
+const took = ms => ms < 1000 ? Math.round(ms) + " ms" : (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + " s";
+const spans = { day: { label: "Last 24 hours", group: 900 }, week: { label: "Last 7 days", group: 7200 } };
+// Joins the controller's fine steps into bars wide enough to see.
+function toBars(r, group) {
+  const out = [];
+  for (const [t, n, refused, failed, ms] of r.bars) {
+    const at = t - t % group; let b = out.at(-1);
+    if (b?.t !== at) out.push(b = { t: at, n: 0, refused: 0, failed: 0, ms: 0 });
+    b.n += n; b.refused += refused; b.failed += failed; b.ms += ms;
+  }
+  return out;
+}
+function niceTop(v, whole) {
+  const p = 10 ** Math.floor(Math.log10(Math.max(v, 1)));
+  return [1, 2, 4, 5, 10].map(x => x * p).find(x => x >= v && (!whole || x % 2 === 0)) || 10 * p;
+}
+const barTime = (t, range) => new Date(t * 1000).toLocaleString(undefined, { weekday: range === "week" ? "short" : undefined, hour: "numeric", minute: "2-digit" });
+// Two charts over the same time: how many requests, and how fast the answers.
+function trafficCharts(bars, range) {
+  const box = h("div.charts"), tip = h("div.tip", { hidden: true, role: "status" });
+  const span = b => barTime(b.t, range) + " to " + new Date((b.t + spans[range].group) * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const draw = () => {
+    const W = Math.max(box.clientWidth, 260), L = 52, R = 6, slotW = (W - L - R) / bars.length, x = i => L + i * slotW;
+    const cursors = []; let at = -1;
+    const plot = (label, H, top, fmt, marks) => {
+      const y = v => H - 22 - v / top * (H - 32), cur = svg("rect", { class: "cursor", y: 10, height: H - 32, width: Math.max(slotW, 2), visibility: "hidden" });
+      cursors.push(cur);
+      let last = -1e9;
+      const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: "img", "aria-label": label, tabindex: "0" },
+        [0, top / 2, top].map(v => [svg("line", { class: v ? "grid" : "axis", x1: L, x2: W - R, y1: y(v), y2: y(v) }), svg("text", { x: L - 8, y: y(v) + 4, "text-anchor": "end" }, fmt(v))]),
+        bars.map((b, i) => {
+          const d = new Date(b.t * 1000), due = range === "day" ? d.getMinutes() === 0 && d.getHours() % 6 === 0 : d.getHours() < 2;
+          if (!due || x(i) - last < 48 || W - x(i) < 40) return null;
+          last = x(i);
+          return svg("text", { x: x(i), y: H - 5 }, range === "day" ? d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : d.toLocaleDateString(undefined, { weekday: "short" }));
+        }), cur, marks(y));
+      const show = i => {
+        at = Math.min(Math.max(i, 0), bars.length - 1); const b = bars[at];
+        for (const c of cursors) { c.setAttribute("x", x(at)); c.setAttribute("visibility", "visible"); }
+        tip.replaceChildren(h("strong", 0, plural(b.n, "request")), h("div", 0, span(b)), ...(b.n ? [h("div", 0, b.failed.toLocaleString() + " failed, " + b.refused.toLocaleString() + " refused or not found"), h("div", 0, "Answered in " + took(b.ms / b.n) + " on average")] : []));
+        tip.hidden = false;
+        tip.style.left = Math.min(Math.max(x(at) - tip.offsetWidth / 2, 0), W - tip.offsetWidth) + "px";
+        tip.style.top = s.offsetTop - tip.offsetHeight + 4 + (s.getBoundingClientRect().top - s.parentNode.getBoundingClientRect().top) + "px";
+      };
+      const hide = () => { tip.hidden = true; for (const c of cursors) c.setAttribute("visibility", "hidden"); };
+      s.addEventListener("pointermove", e => show(Math.floor((e.clientX - s.getBoundingClientRect().left - L) / slotW)));
+      s.addEventListener("pointerleave", hide); s.addEventListener("blur", hide);
+      s.addEventListener("focus", () => { if (s.matches(":focus-visible")) show(at < 0 ? bars.length - 1 : at); });
+      s.addEventListener("keydown", e => { const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (by) { e.preventDefault(); show(at + by); } });
+      return s;
+    };
+    const w = Math.min(Math.max(slotW - 2, 1.5), 24), col = (i, y0, y1, cls) => {
+      const hgt = y0 - y1, r = Math.min(w / 2, 4, hgt); if (hgt <= 0) return null;
+      const a = x(i) + (slotW - w) / 2;
+      return svg("path", { class: cls, d: `M${a} ${y0}V${y1 + r}q0 ${-r} ${r} ${-r}H${a + w - r}q${r} 0 ${r} ${r}V${y0}Z` });
+    };
+    const most = niceTop(Math.max(...bars.map(b => b.n), 2), true), slow = niceTop(Math.max(...bars.map(b => b.n ? b.ms / b.n : 0), 10));
+    const compact = v => v >= 10000 ? (v / 1000).toLocaleString() + "K" : v.toLocaleString();
+    const line = y => {
+      const out = []; let run = [];
+      const flush = () => { if (run.length > 1) out.push(svg("path", { class: "line", d: "M" + run.map(p => p.join(" ")).join("L") })); else if (run.length) out.push(svg("circle", { class: "dot", cx: run[0][0], cy: run[0][1], r: 2.5 })); run = []; };
+      bars.forEach((b, i) => { if (b.n) run.push([x(i) + slotW / 2, y(b.ms / b.n)]); else flush(); });
+      flush(); return out;
+    };
+    box.replaceChildren(
+      h("div", 0, h("h3", 0, "Requests"), h("p.small.legend", 0, h("span.key.ok"), "Answered", h("span.key.fail"), "Failed (server errors)")),
+      plot("Requests over time. Use the arrow keys to read each bar.", 190, most, compact, y => bars.map((b, i) => {
+        const good = b.n - b.failed, gap = good && b.failed && y(good) - y(b.n) > 3 ? 2 : 0;
+        // Few failures among many requests must still be visible.
+        const base = y(good) - gap, tall = b.failed ? Math.min(y(b.n), base - 3) : 0;
+        return [col(i, y(0), y(good), "ok"), b.failed ? col(i, base, tall, "fail") : null];
+      })),
+      h("h3", 0, "Average response time"),
+      plot("Average response time. Use the arrow keys to read each point.", 130, slow, took, line), tip);
+  };
+  let width = 0;
+  new ResizeObserver(() => { if (box.clientWidth !== width) { width = box.clientWidth; draw(); } }).observe(box);
+  return box;
+}
+pages.traffic = async (main, id) => {
+  const site = S.state.sites.find(s => s.id === id);
+  if (!site) { main.replaceChildren(h("p", 0, "That website no longer exists."), h("a", { href: "#/websites" }, "All websites")); return; }
+  let range = "day", loaded = 0;
+  const sums = h("p"), charts = h("div"), table = h("div"), slot = h("div"), reqs = h("div.form"), only = { bad: false };
+  const loadCharts = async () => {
+    loaded = Date.now();
+    const asked = range, r = await api("GET", "traffic/" + encodeURIComponent(id) + "?range=" + asked); if (asked !== range) return;
+    const bars = toBars(r, spans[range].group), n = bars.reduce((a, b) => a + b.n, 0), bad = bars.reduce((a, b) => a + b.failed, 0), ms = bars.reduce((a, b) => a + b.ms, 0);
+    if (!n) { sums.textContent = "No requests reached this website's servers in this time."; charts.replaceChildren(); table.replaceChildren(); return; }
+    sums.textContent = plural(n, "request") + ", " + (bad ? bad.toLocaleString() + " failed (" + (bad / n * 100 < 0.1 ? "under 0.1" : (bad / n * 100).toFixed(1)) + "%)" : "none failed") + ". Answered in " + took(ms / n) + " on average.";
+    charts.replaceChildren(trafficCharts(bars, range));
+    const open = table.querySelector("details")?.open;
+    table.replaceChildren(h("details", { open: !!open }, h("summary", 0, "Show as a table"), h("div.scroll", { tabindex: "0" }, h("table", 0,
+      h("thead", 0, h("tr", 0, ["From", "Requests", "Failed", "Refused or not found", "Response time"].map((t, i) => h("th" + (i ? ".num" : ""), { scope: "col" }, t)))),
+      h("tbody", 0, bars.filter(b => b.n).reverse().map(b => h("tr", 0, h("td", 0, barTime(b.t, range)), [b.n, b.failed, b.refused].map(v => h("td.num", 0, v.toLocaleString())), h("td.num", 0, took(b.ms / b.n)))))))));
+  };
+  let got = null;
+  const drawReqs = () => {
+    const off = [...new Set(got.machines.filter(m => m.off).map(m => m.group))], notes = got.machines.filter(m => m.note);
+    const on = got.machines.some(m => !m.off), rows = got.requests.filter(r => !only.bad || r.status >= 400 || r.status < 100).slice(0, 300);
+    const hosts = site.domains.length > 1 || site.domains[0].startsWith("*."), many = got.machines.length > 1;
+    reqs.replaceChildren(...[
+      !got.machines.length && h("p.muted", 0, "This website isn't live on any machine yet."),
+      ...off.map(g => h("p", 0, "Recent requests aren't recorded at " + groupName(g) + ". Turn them on in the ", h("a", { href: "#/location/" + encodeURIComponent(g) }, "location's settings"), ", then apply.")),
+      ...notes.map(m => h("div.note", 0, h("p", 0, m.machine + " " + m.note + "."))),
+      on && check(only, "bad", "Only show problems", { onchange: drawReqs }),
+      on && !rows.length && h("p.muted", 0, only.bad ? "No problems among the recent requests." : "No requests recorded yet."),
+      rows.length && h("div.scroll", { tabindex: "0" }, h("table", 0, h("thead", 0, h("tr", 0, ["Time", "Answer", "Request", "Visitor", "Took", many && "Machine"].filter(Boolean).map(t => h("th", { scope: "col" }, t)))),
+        h("tbody", 0, rows.map(r => { const bad = r.status >= 500 || r.status < 100; return h("tr", 0,
+          h("td.nowrap", { title: when(r.time) }, new Date(r.time).toLocaleTimeString()),
+          h("td", 0, h("span" + (bad ? ".bad" : r.status >= 400 ? ".warn" : ""), 0, r.status < 100 ? "None" : r.status), (r.why || !r.server) && h("div.small.muted", 0, r.why || "from HAProxy itself"), r.server && h("div.small.muted", 0, r.server)),
+          h("td.asked", 0, r.method + " " + (hosts ? r.host : "") + r.path), h("td.nowrap", 0, r.visitor), h("td.nowrap", 0, r.ms < 0 ? "" : took(r.ms)), many && h("td", 0, r.machine)); }))))].filter(Boolean));
+  };
+  const loadReqs = async () => { got = await api("GET", "requests/" + encodeURIComponent(id)); drawReqs(); };
+  const pick = h("div.row", { role: "group", "aria-label": "Time range" }, Object.entries(spans).map(([k, v]) => h("button", { "aria-pressed": String(k === range), onclick: e => { range = k; for (const b of pick.children) b.setAttribute("aria-pressed", String(b === e.target)); loadCharts().catch(x => toast(x.message)); } }, v.label)));
+  main.replaceChildren(h("div.head", 0, h("h1", 0, site.name), h("a.button", { href: "#/website/" + id }, "Website settings")),
+    h("section.panel.pad", 0, h("div.head", 0, h("h2", 0, "Traffic"), pick), sums, charts, table,
+      h("p.small.muted", 0, "Counts requests passed on to your servers. Redirects and visitors HAProxy turned away aren't included. Response times are HAProxy's running average, so they change slowly on quiet websites.")),
+    h("section.panel.pad", 0, h("div.head", 0, h("h2", 0, "Recent requests"), h("button", { onclick: e => act(e.target, slot, loadReqs) }, "Refresh")), slot, reqs));
+  await loadCharts();
+  loadReqs().catch(e => { if (!e.quiet) slot.replaceChildren(errorNote(e)); });
+  // Not while a bar is being read, which redrawing would interrupt.
+  return { update: () => { if (Date.now() - loaded > 60000 && !charts.matches(":hover, :focus-within")) loadCharts().catch(() => {}); } };
 };
 
 // ---- services
@@ -395,6 +537,8 @@ pages.location = (main, id) => {
       h("p.small.muted", 0, "Choose a free address in the machines' own network, outside the range your router hands out. Every machine here needs keepalived installed. It only helps with two or more machines, ideally on different hardware.")),
     h("section.panel.pad", 0, h("div.two", 0, n("httpPort", "HTTP port"), n("httpsPort", "HTTPS port"), n("connectTimeout", "Connect timeout", "Seconds"), n("serverTimeout", "Response timeout", "Seconds"), n("tunnelTimeout", "WebSocket timeout", "Seconds"), n("maxConn", "Maximum connections")),
       check(g, "ipv6", "Also listen on IPv6", { hint: "The machines need IPv6 turned on." })),
+    h("section.panel.pad", 0, h("h2", 0, "Recent requests"),
+      check(g, "requests", "Remember each website's latest requests", { hint: "Shows who visited, which page, and what went wrong, on the website's traffic page. That includes visitors' addresses. They stay in memory on the machines, up to 300 per website, and are gone when hadeck restarts there." })),
     h("section.panel.pad", 0, area(g, "extraSections", "Extra HAProxy configuration", { code: true, rows: "7", placeholder: "listen stats\n    bind :9000\n    stats enable\n    stats uri /\n    stats auth admin:choose-a-password", hint: "Whole sections, added to the end of the file. Use this for anything the forms don't cover." })),
     slot, h("div.row", 0, h("button.primary", 0, "Save location"), h("a.button", { href: "#/locations" }, "Cancel"),
       S.state.groups.length > 1 && h("button.danger", { type: "button", onclick: () => confirmThen("Delete " + src.name + "?", "It must have no machines, websites or services.", "Delete location", async () => { await api("DELETE", "groups/" + id); location.hash = "#/locations"; }) }, "Delete location"))));
@@ -564,6 +708,26 @@ pages.updates = async main => {
 };
 
 // ---- settings
+function twoFactor() {
+  const slot = h("div"), o = { password: "", code: "" };
+  const pass = () => input(o, "password", "Your password", { type: "password", required: true, autocomplete: "current-password" });
+  const code = hint => input(o, "code", "Code from the app", { required: true, autocomplete: "one-time-code", spellcheck: "false", hint });
+  const step = (title, kids, label, fn, danger) => { slot.replaceChildren(); const f = h("form.form", { onsubmit: e => { e.preventDefault(); act(e.submitter, slot, fn); } }, kids, slot,
+    h("div.row", 0, h("button" + (danger ? ".danger" : ".primary"), 0, label), h("button", { type: "button", onclick: closeDialog }, "Cancel"))); dialog(h("h2", 0, title), f); f.querySelector("input").focus(); };
+  if (S.twoFactor) return step("Turn off two-factor sign-in?", [h("p", 0, "The password alone will be enough to sign in."), pass(), code("Or one of your recovery codes")], "Turn off", async () => { await api("POST", "twofactor/off", o); closeDialog(); await refresh(); await route(); toast("Two-factor sign-in is off"); }, true);
+  step("Turn on two-factor sign-in", [pass()], "Continue", async () => {
+    const r = await api("POST", "twofactor/new", o), n = r.qr.length;
+    const picture = svg("svg", { class: "qr", viewBox: `-4 -4 ${n + 8} ${n + 8}`, role: "img", "aria-label": "QR code", "shape-rendering": "crispEdges" }, svg("path", { d: r.qr.flatMap((row, y) => [...row].map((c, x) => c === "1" ? `M${x} ${y}h1v1h-1z` : "")).join("") }));
+    step("Add hadeck to your phone", [h("p", 0, "Scan this with an authenticator app such as Google Authenticator, Aegis or 2FAS, then enter the code it shows."), picture,
+      h("details", 0, h("summary", 0, "Can't scan it?"), h("p", 0, "Enter this key in the app:"), h("pre.command", 0, r.secret.match(/.{4}/g).join(" "))), code()], "Turn on", async () => {
+      const done = await api("POST", "twofactor/on", o), text = done.recovery.join("\n");
+      dialog(h("h2", 0, "Save your recovery codes"), h("p", 0, "Two-factor sign-in is on. If you lose your phone, each of these codes lets you sign in once. They won't be shown again."), h("pre.command", 0, text),
+        h("div.row", 0, h("button", { onclick: async () => { try { await navigator.clipboard.writeText(text); toast("Copied"); } catch { getSelection().selectAllChildren(document.querySelector("dialog pre.command")); toast("Press Ctrl+C to copy"); } } }, "Copy codes"),
+          h("button.primary", { onclick: async () => { closeDialog(); await refresh(); route(); } }, "I've saved them")));
+      refresh().catch(() => {});
+    });
+  });
+}
 pages.settings = main => {
   const al = { ...structuredClone(S.alerts), password: "" }, sA = h("div"), a = structuredClone(S.state.settings), cf = { token: "" }, pw = { current: "", password: "" }, [s1, s2, s3, s4] = [0, 0, 0, 0].map(() => h("div"));
   const staging = "https://acme-staging-v02.api.letsencrypt.org/directory", known = ["https://acme-v02.api.letsencrypt.org/directory", staging];
@@ -598,6 +762,8 @@ pages.settings = main => {
         S.cloudflare && h("button.danger", { onclick: () => confirmThen("Remove the Cloudflare token?", "Certificates checked through DNS can't be renewed without it.", "Remove token", async () => { await api("PUT", "cloudflare", { token: "" }); await refresh(); route(); }) }, "Remove token"))),
     h("section.panel.pad", 0, h("h2", 0, "Password"), input(pw, "current", "Current password", { type: "password", autocomplete: "current-password" }), input(pw, "password", "New password", { type: "password", autocomplete: "new-password", hint: "At least 10 characters. Signs out everyone else." }), s3,
       h("div", 0, h("button.primary", { onclick: e => act(e.target, s3, async () => { await api("POST", "password", pw); await route(); toast("Password changed"); }) }, "Change password"))),
+    h("section.panel.pad", 0, h("h2", 0, "Two-factor sign-in"), h("p", 0, S.twoFactor ? "On. Signing in takes your password and a code from your phone. " + (S.recoveryLeft ? "You have " + plural(S.recoveryLeft, "recovery code") + " left." : "You have no recovery codes left. Turn it off and on again to get new ones.") : "Off. With it on, signing in also takes a code from an app on your phone, so a stolen password isn't enough."),
+      h("div", 0, h("button" + (S.twoFactor ? "" : ".primary"), { onclick: twoFactor }, S.twoFactor ? "Turn off" : "Turn on"))),
     h("section.panel.pad", 0, h("h2", 0, "Copy your setup"), h("p", 0, "Saves websites, services, locations and settings to a file. Certificates, machines, alerts and tokens aren't included; for a full backup, copy hadeck's data directory."),
       h("div", 0, h("button", { onclick: () => { const u = URL.createObjectURL(new Blob([JSON.stringify(S.state, null, 2)], { type: "application/json" })); h("a", { href: u, download: "hadeck-setup.json" }).click(); setTimeout(() => URL.revokeObjectURL(u), 1000); } }, "Save to a file")),
       h("label.field", 0, h("span", 0, "Load from a file"), file), s4,

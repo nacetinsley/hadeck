@@ -27,7 +27,8 @@ type WebServer struct {
 	mu       sync.Mutex
 	sessions map[string]time.Time // by hash of the cookie
 	fails    map[string]*loginFails
-	hashMu   sync.Mutex // one password hash at a time
+	hashMu   sync.Mutex // one password hash at a time; also guards second
+	second   secondFactor
 }
 
 type loginFails struct {
@@ -95,12 +96,10 @@ func (s *WebServer) routes() http.Handler {
 		if err := s.hub.store.setPassword(in.Password); err != nil {
 			return nil, bad("%s", err)
 		}
-		s.mu.Lock()
-		s.sessions = map[string]time.Time{}
-		s.mu.Unlock()
-		s.startSession(w)
+		s.signOutOthers(w)
 		return nil, nil
 	})
+	s.twoFactorRoutes(open)
 
 	auth("GET /api/state", s.state)
 	auth("PUT /api/settings", func(r *http.Request) (any, error) {
@@ -434,6 +433,18 @@ func (s *WebServer) routes() http.Handler {
 		s.hub.acme.retry(r.PathValue("id"))
 		return nil, nil
 	})
+	auth("GET /api/traffic/{id}", func(r *http.Request) (any, error) {
+		name := r.URL.Query().Get("range")
+		if _, ok := ranges[name]; !ok {
+			return nil, bad("That time range isn't available")
+		}
+		step, bars := s.hub.traffic.graph(r.PathValue("id"), name, time.Now())
+		return map[string]any{"step": step, "bars": bars}, nil
+	})
+	auth("GET /api/requests/{id}", func(r *http.Request) (any, error) {
+		list, from, err := s.hub.requests(r.PathValue("id"))
+		return map[string]any{"requests": list, "machines": from}, err
+	})
 	s.updateRoutes(auth)
 	return s.guard(mux)
 }
@@ -502,7 +513,9 @@ func (s *WebServer) state(*http.Request) (any, error) {
 	if !newer(latest, version) {
 		latest = ""
 	}
+	auth := s.hub.store.auth()
 	return map[string]any{
+		"twoFactor": auth.Totp != "", "recoveryLeft": len(auth.Recovery), "traffic": s.hub.traffic.lastHour(time.Now()),
 		"state": st, "groups": groups, "machines": s.hub.machineStatus(), "health": s.hub.health(),
 		"certs": listCerts(s.hub.store.path("certs")), "acme": s.hub.acme.snapshot(),
 		"cloudflare": s.hub.store.secrets().Cloudflare != "", "agentPort": s.hub.agentPort, "alerts": s.hub.alerts.status(),
@@ -635,12 +648,20 @@ func (s *WebServer) tryPassword(r *http.Request, pw string) error {
 }
 
 func (s *WebServer) login(w http.ResponseWriter, r *http.Request) (any, error) {
-	var in struct{ Password string }
+	var in struct{ Password, Code string }
 	if err := body(r, &in); err != nil {
 		return nil, err
 	}
 	if err := s.tryPassword(r, in.Password); err != nil {
 		return nil, err
+	}
+	if s.hub.store.auth().Totp != "" {
+		if cleanCode(in.Code) == "" {
+			return map[string]bool{"needCode": true}, nil
+		}
+		if err := s.tryCode(in.Code); err != nil {
+			return nil, err
+		}
 	}
 	s.startSession(w)
 	return nil, nil

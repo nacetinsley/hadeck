@@ -73,7 +73,7 @@ func TestHAProxyAccepts(t *testing.T) {
 	for i := 0; i < 90; i++ {
 		many.Groups[0].TrustedProxies = append(many.Groups[0].TrustedProxies, "10.0."+string(rune('0'+i/10))+"."+string(rune('0'+i%10)))
 	}
-	for _, name := range []string{"empty", "full", "ipv6", "ports", "many", "log"} {
+	for _, name := range []string{"empty", "full", "ipv6", "ports", "many", "log", "requests"} {
 		st := fullState()
 		switch name {
 		case "empty":
@@ -86,8 +86,9 @@ func TestHAProxyAccepts(t *testing.T) {
 			st.Groups[0].HTTPPort, st.Groups[0].HTTPSPort = 8080, 9443
 		case "many":
 			st = many
-		case "log":
+		case "log", "requests":
 			st.Groups[0].ExtraSections = ""
+			st.Groups[0].Requests = name == "requests"
 		}
 		if err := st.normalize(); err != nil {
 			t.Fatal(name, err)

@@ -40,6 +40,7 @@ type Group struct {
 	TrustedProxies []string `json:"trustedProxies"`
 	SharedAddress  string   `json:"sharedAddress"` // empty: each machine only has its own
 	ExtraSections  string   `json:"extraSections"`
+	Requests       bool     `json:"requests"` // machines remember recent requests
 }
 
 type Site struct {

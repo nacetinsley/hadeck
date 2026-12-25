@@ -76,6 +76,7 @@ type Hub struct {
 	store     *Store
 	acme      *acmeManager
 	alerts    *alerter
+	traffic   *trafficLog
 	agentPort string
 	certPrint string // fingerprint of the agent port's certificate
 
@@ -88,6 +89,7 @@ type Hub struct {
 	locks    map[string]*sync.Mutex // one change per location at a time
 	updMu    sync.Mutex             // guards updates.json
 	relMu    sync.Mutex             // guards the stored release
+	reqMu    sync.Mutex             // one look at recent requests at a time
 }
 
 type joinToken struct {
@@ -100,6 +102,7 @@ func newHub(s *Store) (*Hub, error) {
 		waiting: map[string]*pending{}, rollouts: map[string]*Rollout{}, locks: map[string]*sync.Mutex{}}
 	h.acme = newAcme(h)
 	h.alerts = newAlerter(h)
+	h.traffic = newTrafficLog(s)
 	var list []*Machine
 	if err := readJSON(s.path("machines.json"), &list); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
@@ -279,6 +282,7 @@ func (h *Hub) agentRoutes() http.Handler {
 			l := h.link(id)
 			l.report, l.seen = &rep, time.Now()
 			h.mu.Unlock()
+			h.traffic.record(id, &rep, time.Now())
 		}
 		reply(w, nil, err)
 	})
@@ -897,7 +901,7 @@ func (h *Hub) machineStatus() []MachineStatus {
 			seen := l.seen
 			s.Seen, s.Version, s.Platform, s.Mode, s.Config = &seen, r.Version, r.OS+"/"+r.Arch, r.Mode, r.Config
 			s.CanCheck, s.Disk, s.Live, s.Share = r.CanCheck, r.Disk, r.Live, r.Share
-			s.Live.Backends = nil
+			s.Live.Backends, s.Live.Traffic = nil, nil
 			if _, ok := applied[m.Group]; !ok {
 				applied[m.Group], _ = h.store.applied(m.Group)
 			}

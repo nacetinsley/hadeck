@@ -103,6 +103,26 @@ details[open] > summary { margin-bottom: 1rem; }
 .diff .add { background: var(--add-bg); } .diff .del { background: var(--down-bg); } .diff .gap { color: var(--muted); }
 .command { background: var(--sunk); border: 1px solid var(--line); border-radius: 6px; padding: .75rem .9rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 
+:root { --bar: #1d4f91; --bar-bad: #b92d23; }
+@media (prefers-color-scheme: dark) { :root { --bar: #5b97e3; --bar-bad: #f0675b; } }
+.charts { position: relative; display: grid; gap: .5rem; min-width: 0; }
+.charts svg { display: block; touch-action: pan-y; }
+.charts text { fill: var(--muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
+.charts .grid, .charts .axis { stroke: var(--line); } .charts .cursor { fill: var(--sunk); }
+.charts .ok { fill: var(--bar); } .charts .fail { fill: var(--bar-bad); } .charts .dot { fill: var(--bar); }
+.charts .line { fill: none; stroke: var(--bar); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.legend { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.key { width: .75rem; height: .75rem; border-radius: 3px; background: var(--bar); } .key.fail { background: var(--bar-bad); margin-left: .8rem; }
+.tip { position: absolute; pointer-events: none; background: var(--ink); color: var(--panel); border-radius: 6px; padding: .5rem .75rem; font-size: .875rem; width: max-content; max-width: 100%; }
+button[aria-pressed=true] { border-color: var(--cable); box-shadow: inset 0 0 0 1px var(--cable); }
+.scroll { overflow: auto; max-height: 34rem; }
+table { border-collapse: collapse; width: 100%; font-size: .9375rem; }
+th, td { text-align: left; vertical-align: top; padding: .45rem .9rem .45rem 0; border-bottom: 1px solid var(--line); }
+thead th { position: sticky; top: 0; background: var(--panel); }
+.num { text-align: right; font-variant-numeric: tabular-nums; } .nowrap { white-space: nowrap; } .asked { overflow-wrap: anywhere; min-width: 12rem; }
+th:nth-child(2) { min-width: 7rem; }
+.qr { width: 13rem; background: #fff; border-radius: 6px; fill: #000; }
+
 .apply { position: fixed; inset: auto 0 0; background: var(--panel); border-top: 3px solid var(--cable); box-shadow: 0 -6px 24px rgb(10 30 50 / .12); }
 .apply .bar { padding-block: .85rem; gap: .75rem 1rem; }
 .apply p { flex: 1 1 16rem; max-width: none; }

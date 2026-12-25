@@ -34,12 +34,13 @@ type Bundle struct {
 
 type Job struct {
 	ID       string            `json:"id"`
-	Kind     string            `json:"kind"` // check, apply, rollback, tokens, update
+	Kind     string            `json:"kind"` // check, apply, rollback, tokens, update, requests
 	Bundle   Bundle            `json:"bundle"`
 	Takeover bool              `json:"takeover"`
 	Tokens   map[string]string `json:"tokens"`
 	Version  string            `json:"version"`
 	SHA256   string            `json:"sha256"`
+	Site     string            `json:"site"`
 }
 
 type Result struct {
@@ -47,6 +48,8 @@ type Result struct {
 	Error  string  `json:"error"`
 	Output string  `json:"output"`
 	Report *Report `json:"report"`
+
+	Requests []Request `json:"requests,omitempty"`
 }
 
 type Report struct {
@@ -89,6 +92,8 @@ type Agent struct {
 
 	tokMu  sync.Mutex
 	tokens map[string]string
+
+	requests requestLog
 }
 
 func newAgent(o options) *Agent {
@@ -258,6 +263,12 @@ func (a *Agent) run(acmeListen string) error {
 		go a.share.supervise()
 	}
 	go a.settleShare()
+	a.mu.Lock()
+	if kind, cur := a.diskState(); kind == "ours" {
+		a.requests.learn(cur)
+	}
+	a.mu.Unlock()
+	go a.requests.listen(acmeListen)
 	if ln, err := net.Listen("tcp", acmeListen); err != nil {
 		log.Printf("agent: can't answer certificate checks: %v", err)
 	} else {
@@ -307,7 +318,7 @@ func (a *Agent) run(acmeListen string) error {
 			continue
 		}
 		res := a.do(job)
-		if job.Kind != "tokens" {
+		if job.Kind != "tokens" && job.Kind != "requests" {
 			rep := a.report()
 			res.Report = &rep
 		}
@@ -444,6 +455,8 @@ func (a *Agent) do(j Job) Result {
 		a.tokens = j.Tokens
 		a.tokMu.Unlock()
 		return Result{OK: true}
+	case "requests":
+		return Result{OK: true, Requests: a.requests.of(j.Site)}
 	case "update":
 		if err := a.update(j); err != nil {
 			return fail(err, "")
@@ -567,6 +580,7 @@ func (a *Agent) install(cfg string, certs map[string]string) (string, error) {
 	if err := writeFile(a.ctl.Config, []byte(cfg), 0o600); err != nil {
 		return "", err
 	}
+	a.requests.learn(cfg)
 	out, err := a.ctl.reload()
 	if err == nil {
 		err = a.share.apply(cfg)

@@ -71,6 +71,9 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 	if env.LogTarget != "" {
 		w("    log %s", env.LogTarget)
 	}
+	if s.Requests {
+		w("    log %s len 2048 format raw local0 info", env.AcmeAddr)
+	}
 	w("    maxconn %d", s.MaxConn)
 	if env.Daemon {
 		w("    daemon")
@@ -92,7 +95,8 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 	w("")
 	w("defaults")
 	w("    mode http")
-	if env.LogTarget != "" {
+	logs := env.LogTarget != "" || s.Requests
+	if logs {
 		w("    log global")
 		w("    option httplog")
 		w("    option dontlognull")
@@ -189,6 +193,11 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 				w("    http-request set-var(txn.site) str(%s) if !{ var(txn.site) -m found }", id)
 			}
 		}
+	}
+	if s.Requests && len(sites) > 0 {
+		w("    # For the list of recent requests")
+		w("%s", captureSite)
+		w("    http-request capture var(txn.host) len 100")
 	}
 	if s.UnknownHost == "drop" {
 		w("    http-request silent-drop if !{ var(txn.site) -m found }")
@@ -290,7 +299,7 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 	}
 	for _, x := range st.servicesIn(groupID) {
 		if x.Status == "live" {
-			renderService(w, env, x, s.IPv6)
+			renderService(w, env, x, s.IPv6, logs)
 		}
 	}
 	if x := strings.TrimSpace(s.ExtraSections); x != "" {
@@ -308,8 +317,9 @@ func render(st State, groupID, certPrint string, env RenderEnv) string {
 }
 
 const (
-	header   = marker + " Edits made here are replaced the next time you apply changes.\n\n"
-	idPrefix = "    description hadeck-"
+	header      = marker + " Edits made here are replaced the next time you apply changes.\n\n"
+	idPrefix    = "    description hadeck-"
+	captureSite = "    http-request capture var(txn.site) len 40"
 )
 
 // idOf returns the ID embedded in a generated config, or "" if there is none.

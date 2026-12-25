@@ -222,6 +222,8 @@ type LiveStatus struct {
 	Conns    int                                `json:"conns"`
 	Rate     int                                `json:"rate"`
 	Backends map[string]map[string]ServerStatus `json:"backends"`
+	Pid      int                                `json:"pid"`
+	Traffic  map[string]Count                   `json:"traffic"` // nil: this agent is too old for it
 }
 
 func (c *Control) status() LiveStatus {
@@ -237,6 +239,8 @@ func (c *Control) status() LiveStatus {
 		switch k {
 		case "Version":
 			ls.Version = v
+		case "Pid":
+			ls.Pid, _ = strconv.Atoi(v)
 		case "Uptime_sec":
 			ls.Uptime, _ = strconv.Atoi(v)
 		case "CurrConns":
@@ -259,6 +263,7 @@ func (c *Control) status() LiveStatus {
 	for i, h := range rows[0] {
 		col[h] = i
 	}
+	ls.Traffic = map[string]Count{}
 	for _, row := range rows[1:] {
 		get := func(k string) string {
 			if i, ok := col[k]; ok && i < len(row) {
@@ -268,10 +273,15 @@ func (c *Control) status() LiveStatus {
 		}
 		num := func(k string) int { n, _ := strconv.Atoi(get(k)); return n }
 		sv := get("svname")
+		be := get("pxname")
+		if sv == "BACKEND" && !strings.HasPrefix(be, "hadeck_") {
+			c := Count{Refused: num("hrsp_4xx"), Errors: num("hrsp_5xx"), Time: num("rtime")}
+			c.Requests = c.Refused + c.Errors + num("hrsp_1xx") + num("hrsp_2xx") + num("hrsp_3xx") + num("hrsp_other")
+			ls.Traffic[be] = c
+		}
 		if sv == "FRONTEND" || sv == "BACKEND" || sv == "" {
 			continue
 		}
-		be := get("pxname")
 		if ls.Backends[be] == nil {
 			ls.Backends[be] = map[string]ServerStatus{}
 		}
