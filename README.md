@@ -124,7 +124,7 @@ Two or more machines at one location can share an extra IP address. One of them 
 - The address stays where it is when the first machine comes back, so visitors aren't interrupted a second time.
 - Connections that are open during a takeover are cut, and have to be made again.
 - Put the machines on different hardware. Two containers on one host both stop with it.
-- It protects against losing a HAProxy machine, not the servers behind it or the whole location.
+- It protects against losing a HAProxy machine, not the servers behind it or the whole location. For that, see [Switching to another location](#switching-to-another-location).
 - The machines find each other by VRRP (IP protocol 112, to 224.0.0.18). Firewalls between them must let it through, and most cloud providers don't.
 - If something else on the network uses keepalived or VRRP, its virtual router ID must differ from the last number of the shared address.
 - In Docker, the container needs `--cap-add NET_ADMIN` and the host's network (`--network host`).
@@ -132,6 +132,28 @@ Two or more machines at one location can share an extra IP address. One of them 
 - hadeck writes `/etc/keepalived/keepalived.conf`, and doesn't touch one it didn't write.
 
 It needs Linux with systemd or OpenRC, or the Docker image.
+
+## Switching to another location
+
+A website that is set up at two locations can move to the second one by itself when the first stops answering. Machines at the backup location open the website through the main location's public address every 10 seconds. After about a minute without an answer, they point the website's DNS records at Cloudflare to their own location. They don't need the controller for that, so it also works when the controller is at the location that failed.
+
+hadeck doesn't copy websites or their data. The servers at the backup location must be ready to take over.
+
+1. **Add the website to both locations**, and check that it works at each.
+2. **Enter each location's public address** in the location's settings. That is the address visitors on the internet reach it at, on ports 80 and 443.
+3. **Create a separate Cloudflare API token** with Zone: Read and DNS: Edit, for only the domains that use failover, and enter it under "Failover" in Settings. It is stored on the machines at backup locations, which is why it shouldn't be the token used for certificates.
+4. **At Cloudflare, give each domain one A record** that points at the main location's public address. Set its TTL to 1 minute, or visitors keep going to the old address for as long as the TTL says.
+5. **Choose the main and the backup location** under "If a location fails" on the website's page, then apply.
+
+- **It switches** when the main location gives no answer or a server error (5xx) for about a minute. A password prompt, a redirect or "not found" count as working. A certificate that browsers would refuse counts as no answer, so a website with a self-signed certificate can't use failover. The website's health check page is the one that's opened, if it has one.
+- **It doesn't switch** if the backup machines can't reach Cloudflare, since the trouble may be their own connection, or if the website doesn't work at the backup location either, which includes a certificate there that browsers would refuse.
+- **It switches back** once the main location has worked for 5 minutes. For websites that store data, choose "Stay at the backup location until I switch back", and use the button on the website's page when the data is back where it belongs.
+- **An email** says when a website switched and when it's back, if email alerts are on. The controller sends it, so none arrives while the controller is down or cut off, for example at the location that failed. The switch still happens.
+- **If only the connection between the two locations breaks**, the backup location takes over although visitors could still reach the main one. Both then serve the website for a while. For websites that store data, plan for that.
+- **Records are only ever changed between the two public addresses.** A record that points anywhere else is left alone, and reported.
+- **IPv6 (AAAA) records** are switched too if both locations have a public IPv6 address in their settings. Otherwise remove them, or visitors with IPv6 stay at the main location.
+- **Open connections aren't moved**, and visitors follow as their DNS catches up, usually within a few minutes.
+- Every machine needs hadeck 0.8.0 or newer. Before you go back to an older version, turn failover off and apply, because older versions ignore it.
 
 ## Protecting a website
 
@@ -195,6 +217,7 @@ Under Settings, "Email alerts" sends an email when:
 - a machine can't take the latest configuration, or its `haproxy.cfg` was changed outside hadeck
 - a certificate couldn't be issued or renewed, or is about to expire
 - no machine has the location's shared address, or several do at once
+- a website switched to its backup location, which is reported at once, or failover can't work
 
 Each problem is reported once, after it has lasted as long as you choose, and again when it's fixed. Problems that start together share an email. Changes to these settings take effect at once, without applying.
 
@@ -207,11 +230,11 @@ The controller sends the emails, so it can't report that it's down itself or has
 ## Good to know
 
 - Website passwords are stored as bcrypt hashes with a low cost, because HAProxy checks them on every request. Use long ones that aren't used anywhere else. Ones set before 0.6.0 are SHA-512 hashes until you type them again. Versions before 0.6.0 don't accept the new ones. Remove them and apply before you go back to one of those versions, then enter them again. hadeck won't go back while a website still has one.
-- The controller holds every private key, the Cloudflare token and the password for email alerts. Back up `/var/lib/hadeck` and protect it.
+- The controller holds every private key, the Cloudflare tokens and the password for email alerts. Back up `/var/lib/hadeck` and protect it. Machines at a backup location hold the failover token, in `/var/lib/hadeck-agent/failover.json`.
 - Whoever can publish releases to the GitHub project chooses what the Updates page offers. Checksums catch damaged files, not a compromised GitHub account.
 - Agents do what the controller says, and they run as root to manage HAProxy. Whoever controls the controller controls those machines.
 - hadeck owns `haproxy.cfg` on the machines it manages. An existing file is backed up to `/var/lib/hadeck-agent/backups` and only replaced after you confirm. For anything the forms don't cover, use "Extra HAProxy configuration" in a location's settings.
-- There is no automatic switch from one location to another. Use DNS for that.
+- Switching to another location works through DNS at Cloudflare. With another DNS provider, you switch by hand.
 - Servers named only in `/etc/hosts` can be dropped after about 20 days without a reload. Use their IP address, or put the name in DNS.
 - On SELinux systems such as Fedora and RHEL, HAProxy may be refused access to `/var/lib/hadeck-agent`. That hasn't been tested.
 - Forgot the password? Run `hadeck reset-password` on the controller.
