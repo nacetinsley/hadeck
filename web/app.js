@@ -179,31 +179,44 @@ function httpsProblem(site) {
   const a = S.acme[site.id];
   return a?.error ? "Certificate failed" : a?.busy ? "Getting a certificate" : "";
 }
-const filter = { q: "", group: "" };
+// Turned off websites are left out until someone asks for them.
+const noFilter = { q: "", group: "", status: "", kind: "" }, filter = { ...noFilter };
+const statuses = [["", "All except turned off"], ["live", "Live"], ["maintenance", "Maintenance page"], ["problem", "With problems"], ["off", "Turned off"], ["all", "All, also turned off"]];
+function siteMatches(s, f) {
+  const q = f.q.trim().toLowerCase();
+  return (!f.group || s.groups.includes(f.group)) && (!f.kind || s.kind === f.kind) &&
+    (f.status === "all" || (f.status === "" ? s.status !== "off" : f.status === "problem" ? siteStatus(s)[2] === "bad" || !!httpsProblem(s) : s.status === f.status)) &&
+    (!q || [s.name, ...s.domains, s.redirectTo, ...s.pool.servers.map(x => x.address + ":" + x.port)].join(" ").toLowerCase().includes(q));
+}
 pages.websites = main => {
   const box = h("div.panel");
-  const pick = h("select", { "aria-label": "Location", onchange: e => { filter.group = e.target.value; v.update(); } }, h("option", { value: "" }, "All locations"), S.state.groups.map(g => h("option", { value: g.id, selected: filter.group === g.id }, g.name)));
+  const pick = (k, label, options) => h("select", { "aria-label": label, onchange: e => { filter[k] = e.target.value; v.update(); } }, options.map(([value, text]) => h("option", { value, selected: filter[k] === value }, text)));
+  const status = pick("status", "Status", statuses), kinds = new Set(S.state.sites.map(s => s.kind));
   main.replaceChildren(h("div.head", 0, h("h1", 0, "Websites"), h("a.button.primary", { href: "#/website/new" }, "Add website")),
-    h("div.filters", 0, h("input", { type: "search", placeholder: "Search domains, names and servers", "aria-label": "Search", value: filter.q, oninput: e => { filter.q = e.target.value; v.update(); } }), S.state.groups.length > 1 && pick), box);
+    h("div.filters", 0, h("input", { type: "search", placeholder: "Search domains, names and servers", "aria-label": "Search", value: filter.q, oninput: e => { filter.q = e.target.value; v.update(); } }),
+      status, (kinds.size > 1 || filter.kind) && pick("kind", "Type", [["", "All types"], ["proxy", "Sent to servers"], ["redirect", "Redirects"]]),
+      S.state.groups.length > 1 && pick("group", "Location", [["", "All locations"], ...S.state.groups.map(g => [g.id, g.name])])), box);
   // Changes all the time, so it's filled in without redrawing the list.
   const counts = () => { for (const e of box.querySelectorAll("[data-traffic]")) { const [n, bad] = S.traffic[e.dataset.traffic] || []; e.textContent = n ? plural(n, "request") + " in the last hour" + (bad ? ", " + bad.toLocaleString() + " failed" : "") : ""; } };
   const draw = live(box, () => [S.state, S.health, S.acme, S.certs, filter, S.machines.length], () => {
     if (!S.state.sites.length) return h("div.empty", 0, h("h2", 0, "No websites yet"),
       h("p", 0, S.machines.length ? "Add a website to send a domain to one of your servers." : "First connect a machine running HAProxy, then add the websites it should serve."),
       S.machines.length ? h("a.button.primary", { href: "#/website/new" }, "Add website") : h("a.button.primary", { href: "#/locations" }, "Connect a machine"));
-    const q = filter.q.toLowerCase();
-    const hit = S.state.sites.filter(s => (!filter.group || s.groups.includes(filter.group)) &&
-      (!q || [s.name, ...s.domains, s.redirectTo, ...s.pool.servers.map(x => x.address + ":" + x.port)].join(" ").toLowerCase().includes(q)))
-      .sort((a, b) => a.domains[0].localeCompare(b.domains[0]));
-    if (!hit.length) return h("div.empty", 0, h("p", 0, "No websites match."), h("button", { onclick: () => { filter.q = filter.group = ""; route(); } }, "Clear search"));
-    return h("ul.sites", 0, hit.map(s => {
+    const hit = S.state.sites.filter(s => siteMatches(s, filter)).sort((a, b) => a.domains[0].localeCompare(b.domains[0]));
+    // Says so when turned off websites would have matched, so that none seems to be lost.
+    const off = filter.status ? 0 : S.state.sites.filter(s => siteMatches(s, { ...filter, status: "off" })).length;
+    const more = off > 0 && h("button.link", { onclick: () => { filter.status = status.value = hit.length ? "all" : "off"; v.update(); status.focus(); } }, off === 1 ? "Show it" : "Show them");
+    const hidden = off > 0 && [plural(off, "turned off website") + (off === 1 ? " is" : " are") + " hidden. ", more];
+    if (!hit.length) return h("div.empty", 0, h("p", 0, "No websites match."), hidden && h("p", 0, hidden),
+      Object.keys(noFilter).some(k => filter[k]) && h("button", { onclick: () => { Object.assign(filter, noFilter); route(); } }, "Clear filters"));
+    return [h("ul.sites", 0, hit.map(s => {
       const [lead, text, tone] = siteStatus(s), p = httpsProblem(s);
       const to = s.kind === "redirect" ? s.redirectTo : s.pool.servers.map(x => x.address + ":" + x.port).join(", ");
       return h("li", 0, h("a.site", { href: "#/website/" + s.id },
         h("div", 0, h("div.domain", 0, s.domains[0]), h("div.small.muted", 0, [s.domains.length > 1 && "and " + plural(s.domains.length - 1, "other domain"), S.state.groups.length > 1 && list(s.groups.map(groupName))].filter(Boolean).join(", at ").replace(/^(?!and)(.+)/, S.state.groups.length > 1 ? "At $1" : "$1") || s.name)),
         h("div.lead." + lead, { "aria-hidden": "true" }),
         h("div.to", 0, h("div", 0, to, s.paths?.length ? " and " + plural(s.paths.length, "path rule") : ""), h("div.small", 0, h("span." + tone, 0, text), p && h("span.bad", 0, ". " + p)), h("div.small.muted", { "data-traffic": s.id }))));
-    }));
+    })), hidden && h("p.hidden.small.muted", 0, hidden)];
   });
   const v = { update: () => { draw(); counts(); } };
   return v;
