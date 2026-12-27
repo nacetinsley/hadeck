@@ -280,7 +280,8 @@ func controller(o options) {
 	s := &WebServer{hub: hub, secure: !o.http, sessions: map[string]time.Time{}, fails: map[string]*loginFails{}}
 	s.loadSessions()
 	srv := &http.Server{Addr: o.listen, Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout: 2 * time.Minute, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}, ErrorLog: quiet}
+		ReadTimeout: readTimeout, IdleTimeout: 2 * time.Minute,
+		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}, ErrorLog: quiet}
 	go func() {
 		if o.http {
 			log.Printf("web interface on http://%s", o.listen)

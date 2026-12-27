@@ -21,6 +21,12 @@ var webFS embed.FS
 
 const sessionLife = 12 * time.Hour
 
+// readTimeout bounds how long a whole request, body included, may take to
+// arrive. ReadHeaderTimeout alone leaves the body able to trickle in forever,
+// so a slow sender could tie up connections. Uploading a release is the one
+// request that is meant to be large and slow, so guard gives it longer.
+const readTimeout = 30 * time.Second
+
 type WebServer struct {
 	hub      *Hub
 	secure   bool
@@ -569,6 +575,9 @@ func (s *WebServer) guard(next http.Handler) http.Handler {
 		limit := int64(4 << 20)
 		if r.URL.Path == "/api/updates/upload" && s.authed(r) {
 			limit = maxRelease
+			// A release is large and may take a while, so lift the read timeout
+			// that bounds every other body.
+			http.NewResponseController(w).SetReadDeadline(time.Time{})
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		next.ServeHTTP(w, r)
