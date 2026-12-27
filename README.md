@@ -1,18 +1,16 @@
 # hadeck
 
-One web interface for many websites across many HAProxy machines.
+hadeck is a web interface for running many websites across many HAProxy machines.
 
-- **Controller:** the web interface. Holds your websites, certificates and history.
-- **Agent:** runs beside HAProxy on each machine and connects out to the controller, so it works behind NAT.
-- **Location:** one or more machines that serve the same websites with identical configuration.
+You install a controller, which serves the web interface and keeps your websites, certificates and history. Each HAProxy machine runs an agent, which connects out to the controller and so works behind NAT. Machines are grouped into locations, and every machine at a location has the same configuration and serves the same websites.
 
-Edits collect in a draft. When you apply them, every machine tests the new configuration first, then machines are updated one at a time. If one fails, the whole location goes back to what it was running. Websites keep working if the controller is down.
+Your edits collect in a draft until you apply them. Every machine tests the new configuration first, then they are updated one at a time. If one fails, the whole location goes back to what it was running. Websites keep working if the controller is down.
 
-It is a single program with no dependencies besides HAProxy 2.4 or newer.
+Controller and agent are the same program. The only thing it depends on is HAProxy 2.4 or newer.
 
 ## Install on a Debian LXC
 
-Download the program for your machine from the [latest release](https://github.com/nacetinsley/hadeck/releases/latest), usually `hadeck-linux-amd64`. Or build it with `./build.sh 0.2.0` (any version number), which needs only Docker and puts it in `dist/`. From a Proxmox host:
+Download the program for your machine from the [latest release](https://github.com/nacetinsley/hadeck/releases/latest), usually `hadeck-linux-amd64`. You can also build it with `./build.sh 0.2.0` (any version number), which needs only Docker and puts it in `dist/`. From a Proxmox host:
 
     pct push 101 hadeck-linux-amd64 /root/hadeck --perms 755
 
@@ -24,40 +22,40 @@ This prints the address and a setup code for choosing the password. In the web i
 
 ## Connecting machines over Tailscale
 
-Agents connect out to the controller on port 8444. If a machine can't reach the controller directly, for example because it's at another site, put both on the same [Tailscale](https://tailscale.com) network. No ports need forwarding for hadeck, and visitors still reach your websites through ports 80 and 443 as before.
+Agents connect to the controller on port 8444. If a machine can't reach the controller directly, for example because it's at another site, put both on the same [Tailscale](https://tailscale.com) network. You don't have to forward any ports for hadeck, and visitors still reach your websites through ports 80 and 443 as before.
 
-1. **In a Proxmox LXC, give the container the network device Tailscale needs.** Skip this on virtual and physical machines. On the Proxmox host, with your container's number instead of 101:
+1. If the controller or the HAProxy machine is a Proxmox LXC, give the container the network device Tailscale needs. On the Proxmox host, with your container's number instead of 101:
 
        pct set 101 --dev0 /dev/net/tun
        pct shutdown 101
        pct start 101
 
-   If the container already has a `dev0`, use the next free number, such as `--dev1`.
+   If the container already has a `dev0`, use the next free number, such as `--dev1`. Virtual and physical machines don't need this step.
 
-2. **Install Tailscale on the controller and on each HAProxy machine**, as root, and open the link it prints to sign in. This needs `curl`:
+2. Install Tailscale on the controller and on each HAProxy machine, as root, and open the link it prints to sign in. This needs `curl`:
 
        curl -fsSL https://tailscale.com/install.sh | sh
        tailscale up
 
-3. **Find the controller's Tailscale address.** On the controller, run `tailscale ip -4`. It starts with `100.`.
+3. On the controller, run `tailscale ip -4` to get its Tailscale address. It starts with `100.`.
 
-4. **Check the connection.** On the HAProxy machine, `tailscale ping 100.x.y.z` should get an answer, using the controller's address.
+4. On the HAProxy machine, check that `tailscale ping 100.x.y.z` gets an answer, using the controller's address.
 
-5. **Connect the machine.** In the web interface, go to Locations and choose "Connect a machine". Copy the hadeck program to the machine and run the command there, with the controller's Tailscale address in it:
+5. In the web interface, go to Locations and choose "Connect a machine". Copy the hadeck program to the machine and run the command there, with the controller's Tailscale address in it:
 
        ./hadeck install agent 100.x.y.z:8444 TOKEN
 
    If you open the web interface at `https://100.x.y.z:8443`, the command already has the right address.
 
-6. **Turn off key expiry** for these machines on the [Machines page](https://console.tailscale.com/admin/machines) of the Tailscale console. Otherwise they drop off the Tailscale network when their keys expire, after 180 days by default. HAProxy keeps running then, but you can't manage the machine, and it can't reach website servers through Tailscale, until you sign in again.
+6. Turn off key expiry for these machines on the [Machines page](https://console.tailscale.com/admin/machines) of the Tailscale console. Otherwise they drop off the Tailscale network when their keys expire, after 180 days by default. HAProxy keeps running then, but you can't manage the machine, and it can't reach website servers through Tailscale, until you sign in again.
 
-**A machine that's already connected** keeps using its old address. To switch it, change `address` in `/var/lib/hadeck-agent/agent.json` to `100.x.y.z:8444`, then run `systemctl restart hadeck-agent`, or `rc-service hadeck-agent restart` on Alpine.
+A machine that's already connected keeps using its old address. To switch it, change `address` in `/var/lib/hadeck-agent/agent.json` to `100.x.y.z:8444`, then run `systemctl restart hadeck-agent`, or `rc-service hadeck-agent restart` on Alpine.
 
-**If you limit access in Tailscale**, allow the HAProxy machines to reach the controller on TCP port 8444. The controller never connects to them. With the tags `haproxy` and `hadeck` set up, that is this entry in `grants`:
+If you limit access in Tailscale, allow the HAProxy machines to reach the controller on TCP port 8444. The controller never connects to them. With the tags `haproxy` and `hadeck` set up, that is this entry in `grants`:
 
     {"src": ["tag:haproxy"], "dst": ["tag:hadeck"], "ip": ["tcp:8444"]}
 
-**Website servers can be reached through Tailscale too.** Install it on the server and use its `100.` address in the website's settings. The HAProxy machines serving that website must be allowed to reach it.
+You can reach the servers behind a website through Tailscale too. Install it on the server and use its `100.` address in the website's settings. The HAProxy machines serving that website must be allowed to reach it.
 
 | Problem | Fix |
 |---|---|
@@ -90,13 +88,13 @@ Versions before 0.2.0 can't update themselves. Copy the new program over once an
 | Anywhere without a service manager | `hadeck controller`, or `hadeck join ADDRESS TOKEN` then `hadeck agent`, which runs HAProxy itself |
 | HAProxy controlled some other way | `hadeck agent -reload-cmd "..." -check-cmd "... {file}"` |
 
-What has been tested: see "Testing" below. The macOS, Windows, RISC-V and 32-bit Intel builds compile, but haven't been run.
+The macOS, Windows, RISC-V and 32-bit Intel builds compile, but haven't been run. [Testing](#testing) says what has been.
 
 ## Ports
 
 | Port | Purpose | Open to |
 |---|---|---|
-| 8443 | Web interface | You only. Never the internet. |
+| 8443 | Web interface | Only you. Don't open it to the internet. |
 | 8444 | Agents connecting to the controller | Your HAProxy machines |
 | 80, 443 | Websites | Visitors |
 | 443, UDP | Websites over [HTTP/3](#http3), if you turn it on | Visitors |
@@ -104,46 +102,44 @@ What has been tested: see "Testing" below. The macOS, Windows, RISC-V and 32-bit
 
 ## Databases and other TCP services
 
-The Services page passes a TCP port on to your servers, for things that aren't websites: databases, mail, SSH and so on. Each service has its own port at the locations you choose. Connections are passed on unchanged, including any encryption.
+For things that aren't websites, such as databases, mail and SSH, the Services page passes a TCP port on to your servers. Each service has its own port at the locations you choose. Connections are passed on unchanged, including any encryption. UDP and ranges of ports aren't supported.
 
-- **Open the port** in the machine's firewall. In Docker, also add it to the container's `ports`.
-- **List who may connect** if the service is private. Without a list, anyone who can reach the machine can connect to the port.
-- **Check that the servers accept connections from the HAProxy machines.** That's the address they see, unless you turn on "Tell the servers each visitor's address" and set the servers up for the PROXY protocol.
-- **MySQL and MariaDB** can block a machine after many connections that never sign in, which is how servers are checked. Create a database user for the checks and add `option mysql-check user NAME` under "Extra HAProxy directives".
+Open the port in the machine's firewall, and in Docker add it to the container's `ports`. If the service is private, list who may connect. Without a list, anyone who can reach the machine can connect to the port.
 
-UDP and ranges of ports aren't supported.
+Your servers see connections coming from the HAProxy machines, so they have to accept those. If they need each visitor's address, turn on "Tell the servers each visitor's address" and set the servers up for the PROXY protocol.
+
+hadeck checks servers by connecting without signing in, and MySQL and MariaDB can block a machine that does that many times. Create a database user for the checks and add `option mysql-check user NAME` under "Extra HAProxy directives".
 
 ## Servers at different locations
 
-Private addresses such as `192.168.1.20` only work at the location they belong to. On the page of a website or service that is set up at several locations, "Used by" next to each server says which location uses it.
+Private addresses such as `192.168.1.20` only work at the location they belong to. If a website or service is set up at several locations, its page has a "Used by" setting next to each server.
 
-- **Only one location:** that location's machines send visitors to the server and check it. The other locations leave it out completely.
-- **Every location:** all of them use and check it, so each must be able to reach it, for example through Tailscale. This is the setting for servers added before there was a choice.
+If you pick one location, only that location's machines send visitors to the server and check it. The others leave it out completely. If you pick every location, they all use and check it, so each must be able to reach it, for example through Tailscale. Servers added before this setting existed are set to every location. Every location needs at least one server it can use.
 
-A server is down when the machines that use it are connected to hadeck but can't reach it. If they aren't connected themselves, its status is unknown. Email alerts follow the same rule. Every location needs at least one server it can use.
+A server is shown as down when the machines that use it are connected to hadeck but can't reach it. If the machines aren't connected themselves, its status is unknown. Email alerts follow the same rule.
 
-Before you go back to hadeck 0.7.0 or older, remember that it ignores this setting, and uses every server at every location after the next apply.
+hadeck 0.7.0 and older ignore this setting. If you go back to one of them, it uses every server at every location after the next apply.
 
 ## Shared address
 
-Two or more machines at one location can share an extra IP address. One of them has it, and another takes it over within seconds if that machine stops, or if HAProxy on it does. Visitors only need to know the shared address.
+Two or more machines at one location can share an extra IP address. One of them has it, and another takes it over within seconds if that machine stops, or if HAProxy on it does. Visitors only need to know the shared address. This needs Linux with systemd or OpenRC, or the Docker image.
 
-1. **Install keepalived** on every machine at the location, for example with `apt install keepalived`. The Docker image includes it.
-2. **Choose a free IPv4 address** in the machines' own network, outside the range your router hands out.
-3. **Enter it** under "Shared address" in the location's settings, then apply.
-4. **Point your DNS or port forwarding at it.** The Locations page shows which machine has it.
+1. Install keepalived on every machine at the location, for example with `apt install keepalived`. The Docker image includes it.
+2. Choose a free IPv4 address in the machines' own network, outside the range your router hands out.
+3. Enter it under "Shared address" in the location's settings, then apply.
+4. Point your DNS or port forwarding at it. The Locations page shows which machine has it.
 
-- The address stays where it is when the first machine comes back, so visitors aren't interrupted a second time.
-- Connections that are open during a takeover are cut, and have to be made again.
-- Put the machines on different hardware. Two containers on one host both stop with it.
-- It protects against losing a HAProxy machine, not the servers behind it or the whole location. For that, see [Switching to another location](#switching-to-another-location).
+Connections that are open during a takeover are cut, and have to be made again. When the first machine comes back, the address stays where it is, so visitors aren't interrupted a second time.
+
+Put the machines on different hardware, since two containers on one host both stop with it. A shared address only covers losing a HAProxy machine. If the servers behind it or the whole location might fail, see [Switching to another location](#switching-to-another-location).
+
+Some networks need extra setup:
+
 - The machines find each other by VRRP (IP protocol 112, to 224.0.0.18). Firewalls between them must let it through, and most cloud providers don't.
 - If something else on the network uses keepalived or VRRP, its virtual router ID must differ from the last number of the shared address.
 - In Docker, the container needs `--cap-add NET_ADMIN` and the host's network (`--network host`).
-- Clear the shared address and apply before you go back to hadeck 0.4.0 or older, which doesn't know about it. Otherwise no machine keeps it.
-- hadeck writes `/etc/keepalived/keepalived.conf`, and doesn't touch one it didn't write.
 
-It needs Linux with systemd or OpenRC, or the Docker image.
+hadeck writes `/etc/keepalived/keepalived.conf`, and doesn't touch one it didn't write. Versions 0.4.0 and older don't know about the shared address, so clear it and apply before you go back to one. Otherwise no machine keeps it.
 
 ## Switching to another location
 
@@ -151,65 +147,78 @@ A website that is set up at two locations can move to the second one by itself w
 
 hadeck doesn't copy websites or their data. The servers at the backup location must be ready to take over.
 
-1. **Add the website to both locations**, and check that it works at each.
-2. **Enter each location's public address** in the location's settings. That is the address visitors on the internet reach it at, on ports 80 and 443.
-3. **Create a separate Cloudflare API token** with Zone: Read and DNS: Edit, for only the domains that use failover, and enter it under "Failover" in Settings. It is stored on the machines at backup locations, which is why it shouldn't be the token used for certificates.
-4. **At Cloudflare, give each domain one A record** that points at the main location's public address. Set its TTL to 1 minute, or visitors keep going to the old address for as long as the TTL says.
-5. **Choose the main and the backup location** under "If a location fails" on the website's page, then apply.
+1. Add the website to both locations, and check that it works at each.
+2. Enter each location's public address in the location's settings. That is the address visitors on the internet reach it at, on ports 80 and 443.
+3. Create a separate Cloudflare API token with Zone: Read and DNS: Edit, for only the domains that use failover, and enter it under "Failover" in Settings. It is stored on the machines at backup locations, so don't reuse the token for certificates.
+4. At Cloudflare, give each domain one A record that points at the main location's public address. Set its TTL to 1 minute, or visitors keep going to the old address for as long as the TTL says.
+5. Choose the main and the backup location under "If a location fails" on the website's page, then apply.
 
-- **It switches** when the main location gives no answer or a server error (5xx) for about a minute. A password prompt, a redirect or "not found" count as working. A certificate that browsers would refuse counts as no answer, so a website with a self-signed certificate can't use failover. The website's health check page is the one that's opened, if it has one.
-- **It doesn't switch** if the backup machines can't reach Cloudflare, since the trouble may be their own connection, or if the website doesn't work at the backup location either, which includes a certificate there that browsers would refuse.
-- **It switches back** once the main location has worked for 5 minutes. For websites that store data, choose "Stay at the backup location until I switch back", and use the button on the website's page when the data is back where it belongs.
-- **An email** says when a website switched and when it's back, if email alerts are on. The controller sends it, so none arrives while the controller is down or cut off, for example at the location that failed. The switch still happens.
-- **If only the connection between the two locations breaks**, the backup location takes over although visitors could still reach the main one. Both then serve the website for a while. For websites that store data, plan for that.
-- **Records are only ever changed between the two public addresses.** A record that points anywhere else is left alone, and reported.
-- **IPv6 (AAAA) records** are switched too if both locations have a public IPv6 address in their settings. Otherwise remove them, or visitors with IPv6 stay at the main location.
-- **Open connections aren't moved**, and visitors follow as their DNS catches up, usually within a few minutes.
-- Every machine needs hadeck 0.7.0 or newer. Before you go back to an older version, turn failover off and apply, because older versions ignore it.
+Every machine needs hadeck 0.7.0 or newer. Older versions ignore failover, so turn it off and apply before you go back to one.
+
+### When it switches
+
+The website moves when the main location gives no answer or a server error (5xx) for about a minute. The backup machines open the website's health check page, if it has one. A password prompt, a redirect or "not found" count as working. A certificate that browsers would refuse counts as no answer, so a website with a self-signed certificate can't use failover.
+
+It stays put if the backup machines can't reach Cloudflare, since the trouble may be their own connection. It also stays put if the website doesn't work at the backup location, or has a certificate there that browsers would refuse.
+
+If only the connection between the two locations breaks, the backup location takes over although visitors could still reach the main one. Both then serve the website for a while. Plan for that if the website stores data.
+
+### Switching back
+
+The website moves back once the main location has worked for 5 minutes. For websites that store data, choose "Stay at the backup location until I switch back", and use the button on the website's page when the data is back where it belongs.
+
+### DNS records and email
+
+hadeck only changes records from one of the two public addresses to the other. It leaves a record that points anywhere else alone, and reports it. IPv6 (AAAA) records are switched too if both locations have a public IPv6 address in their settings. If they don't, remove those records, or visitors with IPv6 stay at the main location.
+
+Open connections aren't moved. Visitors follow as their DNS catches up, usually within a few minutes.
+
+If email alerts are on, you get an email when a website switches and when it's back. The controller sends it, so none arrives while the controller is down or cut off, for example at the location that failed. The switch still happens.
 
 ## Protecting a website
 
-Under "Who can visit" on a website's page:
+Under "Who can visit" on a website's page, you can:
 
-- **Ask for a name and password.** The browser asks before showing anything, and the password isn't passed on to your server. Use it with HTTPS. Apps that sign in with an `Authorization` header of their own won't work behind it.
-- **Limit how many requests each visitor can make.** Visitors over the limit get "Too many requests" (429), and wrong passwords count too. IPv6 visitors are counted by /64 network. Each machine counts separately, and applying changes starts the count again.
-- **Ask for a client certificate.** Only browsers and devices that hold a certificate you issued get in. See [Client certificates](#client-certificates).
-- **Only allow these addresses.**
+- Ask for a name and password. The browser asks before showing anything, and the password isn't passed on to your server. Use it with HTTPS. Apps that sign in with an `Authorization` header of their own won't work behind it.
+- Limit how many requests each visitor can make. Visitors over the limit get "Too many requests" (429), and wrong passwords count too. IPv6 visitors are counted by /64 network. Each machine counts separately, and applying changes starts the count again.
+- Ask for a client certificate. Only browsers and devices that hold a certificate you issued get in. See [Client certificates](#client-certificates).
+- Only allow certain addresses.
 
 If a proxy or CDN such as Cloudflare is in front, list its addresses under "Trusted proxies" in the location's settings. Otherwise all visitors share a few addresses, and one limit.
 
 ## Client certificates
 
-A website can be closed to everyone except browsers and devices that hold a certificate from your own certificate authority. Unlike a password, nothing has to be typed, and it works for apps as well.
+You can close a website to everyone except browsers and devices that hold a certificate from your own certificate authority. Visitors don't have to type anything, and it works for apps as well.
 
-1. **Say which certificates to accept.** Under "Client certificates" in the location's settings, paste the certificate of each authority that signs your visitors' certificates, in PEM form. Never a private key.
-2. **Turn on "Ask for a client certificate"** under "Who can visit" on the website's page. The website needs HTTPS.
-3. **Apply.**
+1. Under "Client certificates" in the location's settings, paste the certificate of each authority that signs your visitors' certificates, in PEM form. Never paste a private key.
+2. Turn on "Ask for a client certificate" under "Who can visit" on the website's page. The website needs HTTPS.
+3. Apply.
 
-- Visitors without a certificate, or with one that has expired or comes from another authority, get "403 Forbidden" and never reach your servers.
-- **The authorities belong to the location, not to the website.** Every website there that asks for a certificate accepts a certificate from any of them. Use different locations to keep groups of visitors apart.
-- **Other websites aren't closed, but they are affected a little.** Client certificates are asked for when the connection is made, before HAProxy knows which website it is for. So while any website at a location asks for one, browsers that hold such a certificate offer it at every HTTPS website there. Visitors without one notice nothing, and only the websites that ask for it look at it.
-- A certificate is accepted until it expires. To shut one out sooner, replace the authority: there are no revocation lists.
-- Certificates for automatic HTTPS are still issued and renewed for these websites.
-- Every machine at the location needs hadeck 0.7.0 or newer. hadeck won't go back to an older version while a website asks for client certificates, because that version would open it to everyone.
+Visitors without a certificate, or with one that has expired or comes from another authority, get "403 Forbidden" and never reach your servers. A certificate is accepted until it expires. There are no revocation lists, so to shut one out sooner you have to replace the authority.
+
+The authorities belong to the location. Every website there that asks for a certificate accepts one from any of them, so use different locations to keep groups of visitors apart.
+
+Other websites at the location stay open, with one side effect. Client certificates are asked for when the connection is made, before HAProxy knows which website it is for. So while any website at a location asks for one, browsers that hold such a certificate offer it at every HTTPS website there. Visitors without one notice nothing, and only the websites that ask for it look at it.
+
+Certificates for automatic HTTPS are still issued and renewed for these websites.
+
+Every machine at the location needs hadeck 0.7.0 or newer. hadeck won't go back to an older version while a website asks for client certificates, because that version would open it to everyone.
 
 ## HTTP/3
 
-HTTP/3 is quicker for visitors on slow or unreliable connections, such as phones. Turn on "Also serve HTTPS websites over HTTP/3" in a location's settings, then apply. It covers every HTTPS website at the location.
+HTTP/3 is quicker for visitors on slow or unreliable connections, such as phones. Turn on "Also serve HTTPS websites over HTTP/3" in a location's settings, then apply. It covers every HTTPS website at the location. Everything under "Who can visit", the headers and your own pages work the same as over HTTP/2.
 
-- **Open the HTTPS port for UDP too**, usually 443, in firewalls and port forwarding, under the same number that visitors use. In Docker, add `"443:443/udp"` to the container's `ports`. If UDP doesn't get through, nothing breaks: browsers stay on HTTP/2.
-- **It depends on how HAProxy was built on each machine.** HAProxy needs QUIC for it, and not every system's package has that. hadeck asks each machine's HAProxy, and the location's settings name the machines that can't and why. Those carry on with HTTP/2, the others serve HTTP/3, and websites work on all of them. Run `haproxy -vv` on a machine to see for yourself: the feature list has `+QUIC` or `-QUIC`.
-- Where HAProxy has QUIC only through its compatibility layer for OpenSSL, hadeck turns that on (`limited-quic`). HTTP/3 works the same there, without 0-RTT.
-- Browsers make their first visit over HTTP/2 and switch after HAProxy tells them HTTP/3 is there. They remember that for a day, and fall back by themselves if it stops working, for example after you turn it off.
-- Everything under "Who can visit", the headers and your own pages work the same over HTTP/3.
-- After HAProxy is upgraded or replaced on a machine, hadeck asks it again and updates that machine by itself.
+Open the HTTPS port for UDP too, usually 443, in firewalls and port forwarding, under the same number that visitors use. In Docker, add `"443:443/udp"` to the container's `ports`. If UDP doesn't get through, browsers stay on HTTP/2.
+
+HAProxy needs QUIC for this, and not every system's package has it. hadeck asks each machine's HAProxy, and the location's settings name the machines that can't serve HTTP/3 and why. Those carry on with HTTP/2. To see for yourself, run `haproxy -vv` on a machine and look for `+QUIC` or `-QUIC` in the feature list. After HAProxy is upgraded or replaced on a machine, hadeck asks again and updates that machine by itself.
+
+Where HAProxy has QUIC only through its compatibility layer for OpenSSL, hadeck turns that on (`limited-quic`). HTTP/3 works the same there, without 0-RTT.
+
+Browsers make their first visit over HTTP/2 and switch after HAProxy tells them HTTP/3 is there. They remember that for a day, and fall back by themselves if it stops working, for example after you turn it off.
 
 ## Headers
 
-Under "Headers" on a website's page, set or remove headers without writing HAProxy directives:
-
-- **On requests to your servers**, for example to send an API key the visitor doesn't have, or to remove a header your app shouldn't trust.
-- **On answers to visitors**, for example to set `X-Frame-Options` or `Content-Security-Policy`, or to remove `Server`.
+Under "Headers" on a website's page, you can set or remove headers without writing HAProxy directives. On requests to your servers, you might send an API key the visitor doesn't have, or remove a header your app shouldn't trust. On answers to visitors, you might set `X-Frame-Options` or `Content-Security-Policy`, or remove `Server`.
 
 Setting a header replaces one that is already there. The value is sent exactly as typed, so `%` and `$` mean nothing special. The rules apply to every path of the website, and answers include HAProxy's own, such as the page for when your servers can't be reached. They don't apply to redirects, to the maintenance page, or to visitors turned away before they reach your servers, such as those who are over the request limit.
 
@@ -219,33 +228,31 @@ Headers from visitors with anything but letters, digits and `-` in their name, s
 
 ## Your own maintenance and error pages
 
-Under "Your own maintenance and error pages" on a website's page, paste the HTML for:
+You can paste HTML for two pages under "Your own maintenance and error pages" on a website's page.
 
-- **The maintenance page.** Visitors see it while the website's status is "Show a maintenance page". Without one, hadeck shows a short page of its own.
-- **The page for when your servers can't be reached.** Visitors see it instead of HAProxy's own message when no server answers, with status 502, 503 or 504. Errors your servers send themselves are passed on as they are.
+Visitors see the maintenance page while the website's status is "Show a maintenance page". Without one, hadeck shows a short page of its own.
+
+The other page is for when your servers can't be reached. Visitors see it instead of HAProxy's own message when no server answers, with status 502, 503 or 504. Errors your servers send themselves are passed on as they are.
 
 Each page is one file of up to 10,000 bytes, because HAProxy sends it from memory. Put styles in the page itself. Images and other files it links to must be kept somewhere else, since the website can't serve them while it's down. The pages are part of the configuration, so they go live when you apply.
 
 ## Two-factor sign-in
 
-Under Settings, "Two-factor sign-in" makes signing in to hadeck also take a code from an authenticator app on your phone. One password otherwise controls every machine, so this is worth turning on.
+Under Settings, "Two-factor sign-in" makes signing in to hadeck also take a code from an authenticator app on your phone. Turn it on if you can, because without it one password controls every machine.
 
-- **Save the recovery codes** it shows. Each signs you in once without the phone.
-- **Codes depend on the time.** The controller's clock may be up to half a minute off.
-- **After five wrong codes** nobody can sign in for a minute, and longer each time it happens again. Only someone who already knows the password gets that far, so change it if this happens without you.
-- **Lost the phone and the codes?** Run `hadeck reset-password` on the controller, which also turns this off.
+Save the recovery codes it shows. Each signs you in once without the phone. If you lose both the phone and the codes, run `hadeck reset-password` on the controller, which also turns two-factor sign-in off.
 
-Versions before 0.7.0 ignore it, and ask only for the password.
+The codes depend on the time, and the controller's clock may be up to half a minute off. After five wrong codes nobody can sign in for a minute, and longer each time it happens again. Only someone who already knows the password gets that far, so change it if this happens and it wasn't you.
+
+Versions before 0.7.0 ignore this setting, and ask only for the password.
 
 ## Traffic and recent requests
 
 The websites list shows how many requests each website had in the last hour. "Traffic and requests" on a website's page has graphs of requests, failures and response times for the last 24 hours and 7 days.
 
-- Only requests passed on to your servers are counted, not redirects or visitors HAProxy turned away. "Failed" means a 5xx answer, including those HAProxy gives when no server can be reached.
-- Response times are HAProxy's average over about the last 1,024 requests, so on a quiet website they change slowly.
-- Traffic isn't recorded while the controller is down or a machine isn't connected to it, and a few seconds of it can be missed when you apply changes.
+The graphs count only requests passed on to your servers, so redirects and visitors HAProxy turned away are left out. "Failed" means a 5xx answer, including those HAProxy gives when no server can be reached. Response times are HAProxy's average over about the last 1,024 requests, so on a quiet website they change slowly. Traffic isn't recorded while the controller is down or a machine isn't connected to it, and a few seconds of it can be missed when you apply changes.
 
-**Recent requests** lists the latest visits to a website, with their answers and what went wrong. It's off until you turn it on under "Recent requests" in a location's settings and apply, because it records visitors' addresses. Each machine keeps the latest 200 answered requests and 100 failed ones per website, in memory only, and sends them to the controller only when you open the page. What follows a `?` in an address isn't kept, since it can hold passwords and tokens. The list starts empty when hadeck restarts on the machine.
+"Recent requests" lists the latest visits to a website, with their answers and what went wrong. It's off until you turn it on in a location's settings and apply, because it records visitors' addresses. Each machine keeps the latest 200 answered requests and 100 failed ones per website, in memory only, and sends them to the controller only when you open the page. What follows a `?` in an address isn't kept, since it can hold passwords and tokens. The list starts empty when hadeck restarts on the machine.
 
 HAProxy sends these to the agent over UDP port 8405 on the machine itself. If you changed `-acme-listen`, it's that port. Turning this on also adds the website's ID and domain to each line of HAProxy's own log.
 
