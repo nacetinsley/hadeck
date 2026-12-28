@@ -324,7 +324,7 @@ func unpackRelease(r io.Reader, dir string) (*Release, error) {
 		return nil, notOurs
 	}
 	rel := &Release{Files: map[string]string{}}
-	sums := map[string]string{}
+	text := map[string]string{}
 	t := tar.NewReader(io.LimitReader(gz, maxRelease))
 	for {
 		f, err := t.Next()
@@ -338,20 +338,12 @@ func unpackRelease(r io.Reader, dir string) (*Release, error) {
 			continue
 		}
 		switch name := f.Name; {
-		case name == "VERSION" || name == "SHA256SUMS":
+		case name == "VERSION" || name == "SHA256SUMS" || name == "SIGNATURE":
 			b, err := io.ReadAll(io.LimitReader(t, 64<<10))
 			if err != nil {
 				return nil, bad("The release file is damaged or incomplete")
 			}
-			if name == "VERSION" {
-				rel.Version = strings.TrimSpace(string(b))
-				continue
-			}
-			for _, l := range strings.Split(string(b), "\n") {
-				if p := strings.Fields(l); len(p) == 2 {
-					sums[strings.TrimPrefix(p[1], "*")] = p[0]
-				}
-			}
+			text[name] = string(b)
 		case reProgram.MatchString(name):
 			if f.Size > maxProgram {
 				return nil, notOurs
@@ -371,8 +363,22 @@ func unpackRelease(r io.Reader, dir string) (*Release, error) {
 			rel.Files[name] = hex.EncodeToString(sum.Sum(nil))
 		}
 	}
+	rel.Version = strings.TrimSpace(text["VERSION"])
 	if !reVersion.MatchString(rel.Version) || len(rel.Files) == 0 {
 		return nil, notOurs
+	}
+	if text["SIGNATURE"] == "" {
+		return nil, bad("This release isn't signed, so there is no telling who made it. It was not added.")
+	}
+	if !signed(rel.Version, text["SHA256SUMS"], text["SIGNATURE"]) {
+		return nil, bad("This release isn't signed by the makers of this hadeck. It was not added.")
+	}
+	// Only what was signed counts, so the checksums are read after that check.
+	sums := map[string]string{}
+	for _, l := range strings.Split(text["SHA256SUMS"], "\n") {
+		if p := strings.Fields(l); len(p) == 2 {
+			sums[strings.TrimPrefix(p[1], "*")] = p[0]
+		}
 	}
 	for name, sum := range rel.Files {
 		if sums[name] != sum {

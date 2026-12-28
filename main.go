@@ -171,6 +171,22 @@ func main() {
 		if len(args) != 1 || !alive(args[0]) {
 			os.Exit(1)
 		}
+	case "signing-key": // these two are for making releases; see release.sh
+		if len(args) != 1 {
+			log.Fatal("usage: hadeck signing-key NEW-KEY-FILE")
+		}
+		pub, err := newSigningKey(args[0])
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(pub)
+	case "sign":
+		if len(args) != 2 {
+			log.Fatal("usage: hadeck sign KEY-FILE RELEASE-FILE")
+		}
+		if err := signRelease(args[0], args[1]); err != nil {
+			log.Fatal(err)
+		}
 	case "install":
 		install(args)
 	case "uninstall":

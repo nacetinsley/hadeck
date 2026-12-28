@@ -909,10 +909,15 @@ func releaseFile(ver, name, content, sum string) []byte {
 		s := sha256.Sum256([]byte(content))
 		sum = hex.EncodeToString(s[:])
 	}
+	sums := sum + "  " + name + "\n"
+	return tarred([2]string{"VERSION", ver + "\n"}, [2]string{"SHA256SUMS", sums}, [2]string{name, content}, [2]string{"SIGNATURE", testSignature(ver, sums)})
+}
+
+func tarred(files ...[2]string) []byte {
 	var b bytes.Buffer
 	gz := gzip.NewWriter(&b)
 	w := tar.NewWriter(gz)
-	for _, f := range [][2]string{{"VERSION", ver + "\n"}, {"SHA256SUMS", sum + "  " + name + "\n"}, {name, content}} {
+	for _, f := range files {
 		w.WriteHeader(&tar.Header{Name: f[0], Mode: 0o644, Size: int64(len(f[1])), Typeflag: tar.TypeReg})
 		w.Write([]byte(f[1]))
 	}
